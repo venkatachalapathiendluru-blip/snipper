@@ -1,0 +1,6 @@
+{
+  "name": "NiftyDesk",
+  "description": "NIFTY 50 institutional trading terminal with TradingView charts, Volume Profile, Order Blocks, and Sniper entry strategies, historical data management, backtesting engine, and Upstox API integration readiness.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

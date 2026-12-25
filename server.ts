@@ -1,13 +1,71 @@
 import express, { type Request, type Response } from 'express';
+import { randomUUID } from 'node:crypto';
+import { mountPairTrading } from './pairTrading';
+import { mountHlcTrading } from './hlcTrading';
 import dotenv from 'dotenv';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+import { SNIPPER_SEED, type SnipperRecord } from './src/engine/snipper';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const envFilePath = path.join(__dirname, '.env');
+const snipperDbPath = path.join(__dirname, 'data', 'snipper-records.json');
+
+function readSnipperDatabase(): SnipperRecord[] {
+  if (!existsSync(snipperDbPath)) return SNIPPER_SEED;
+  try {
+    const records = JSON.parse(readFileSync(snipperDbPath, 'utf8')) as SnipperRecord[];
+    return Array.isArray(records) ? records : SNIPPER_SEED;
+  } catch {
+    return SNIPPER_SEED;
+  }
+}
+
+function writeSnipperDatabase(records: SnipperRecord[]) {
+  mkdirSync(path.dirname(snipperDbPath), { recursive: true });
+  const tempPath = `${snipperDbPath}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tempPath, `${JSON.stringify(records, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    renameSync(tempPath, snipperDbPath);
+  } catch (error) {
+    if (existsSync(tempPath)) unlinkSync(tempPath);
+    throw error;
+  }
+}
+
+function isSnipperRecord(value: unknown): value is SnipperRecord {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Partial<SnipperRecord>;
+  const numeric = [record.high, record.low, record.close, record.fundFlow, record.ceStrike, record.peStrike, record.ce, record.pe];
+  return typeof record.id === 'string' && typeof record.date === 'string'
+    && ['NIFTY50', 'SENSEX', 'BANKNIFTY'].includes(String(record.symbol))
+    && (record.inputDate === undefined || (typeof record.inputDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(record.inputDate)))
+    && (record.sessionStatus === undefined || record.sessionStatus === 'trading' || record.sessionStatus === 'holiday')
+    && numeric.every((number) => typeof number === 'number' && Number.isFinite(number) && number >= 0);
+}
+
+function persistUpstoxAccessToken(token: string) {
+  const existing = existsSync(envFilePath) ? readFileSync(envFilePath, 'utf8') : '';
+  const lines = existing.split(/\r?\n/);
+  const keyLine = lines.findIndex((line) => /^\s*(?:export\s+)?UPSTOX_ACCESS_TOKEN\s*=/.test(line));
+  const assignment = `UPSTOX_ACCESS_TOKEN=${JSON.stringify(token)}`;
+  if (keyLine >= 0) lines[keyLine] = assignment;
+  else lines.push(assignment);
+
+  const tempPath = `${envFilePath}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tempPath, `${lines.join('\n').replace(/\n*$/, '')}\n`, { encoding: 'utf8', mode: 0o600 });
+    renameSync(tempPath, envFilePath);
+  } catch (error) {
+    if (existsSync(tempPath)) unlinkSync(tempPath);
+    throw error;
+  }
+}
 
 type SymbolId = 'NIFTY50' | 'SENSEX' | 'BANKNIFTY' | 'FINNIFTY';
 type TimeframeId = '5m' | '15m' | '1h' | '1d';
@@ -125,7 +183,7 @@ const INSTRUMENT_KEY_REGEX = /^(NSE_INDEX|NSE_FO|BSE_INDEX|BSE_FO)\|[A-Za-z0-9 _
 async function resolveContractMeta(
   cfg: SymbolConfig,
   accessToken: string
-): Promise<{ nearestExpiry: string; lotSize: number; strikeStep: number } | null> {
+): Promise<{ nearestExpiry?: string; lotSize?: number; strikeStep?: number; error?: string } | null> {
   const cached = contractMetaCache.get(cfg.id);
   if (cached && cached.expiresAt > Date.now()) {
     return {
@@ -137,13 +195,32 @@ async function resolveContractMeta(
   const url = `https://api.upstox.com/v2/option/contract?instrument_key=${encodeURIComponent(
     cfg.upstoxInstrumentKey
   )}`;
-  const json = (await fetchUpstoxJson(url, accessToken, 6000)) as {
+  let json: {
     status?: string;
     data?: Array<{ expiry?: string; lot_size?: number; strike_price?: number }>;
   } | null;
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6000);
+    let resp: globalThis.Response;
+    try {
+      resp = await fetch(url, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}` },
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (!resp.ok) {
+      return { error: `Upstox option contracts returned HTTP ${resp.status}. Reconnect Upstox if the access token expired.` };
+    }
+    json = (await resp.json()) as typeof json;
+  } catch {
+    return { error: 'Could not reach the Upstox option contracts endpoint.' };
+  }
 
   const list = json?.data ?? [];
-  if (list.length === 0) return null;
+  if (list.length === 0) return { error: 'Upstox returned no option contracts for this index.' };
 
   const todayIst = formatIsoDate(new Date(Date.now() + IST_OFFSET_SEC * 1000));
   const futureExpiries = Array.from(
@@ -155,7 +232,7 @@ async function resolveContractMeta(
   ).sort();
 
   const nearestExpiry = futureExpiries[0];
-  if (!nearestExpiry) return null;
+  if (!nearestExpiry) return { error: 'Upstox returned no current or future option expiry.' };
 
   const sample = list.filter((x) => x.expiry === nearestExpiry);
   const lotSize = sample.find((x) => typeof x.lot_size === 'number' && x.lot_size > 0)?.lot_size ?? cfg.lotSize;
@@ -199,7 +276,8 @@ function aggregateCandlesToMinutes(raw: Candle[], targetMinutes: number): Candle
     const istSec = bar.time + IST_OFFSET_SEC;
     const dayStartIst = Math.floor(istSec / 86400) * 86400;
     const openIst = dayStartIst + sessionOpenOffsetSec;
-    const sinceOpen = Math.max(0, istSec - openIst);
+    const sinceOpen = istSec - openIst;
+    if (sinceOpen < 0 || sinceOpen >= 375 * 60) continue;
     const bucketIst = openIst + Math.floor(sinceOpen / bucketSec) * bucketSec;
     const bucketUtc = bucketIst - IST_OFFSET_SEC;
 
@@ -652,6 +730,68 @@ async function startServer() {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
 
+  // A single local operator shares the broker session saved in .env.
+  app.use(['/api/upstox', '/api/snipper'], (req, res, next) => {
+    const host = req.get('host') ?? '';
+    const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
+    const origin = req.get('origin');
+    if (!local || !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)
+      || (req.method !== 'GET' && origin !== req.protocol + '://' + host)) {
+      res.status(403).json({ error: 'Open the trading app on localhost to access your broker.' });
+      return;
+    }
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
+  app.use((_req, res, next) => {
+    res.set('X-Frame-Options', 'DENY');
+    next();
+  });
+  const orderDirectory = path.join(__dirname, 'data', '.hlc-orders');
+  const autoActive = mountPairTrading(app, SYMBOLS, orderDirectory);
+  mountHlcTrading(app, SYMBOLS, orderDirectory, autoActive);
+
+  let snipperRecords = readSnipperDatabase();
+  if (!existsSync(snipperDbPath)) writeSnipperDatabase(snipperRecords);
+
+  app.get('/api/snipper/records', (_req: Request, res: Response) => {
+    res.json({ records: snipperRecords });
+  });
+
+  app.put('/api/snipper/records', (req: Request, res: Response) => {
+    const records = (req.body as { records?: unknown })?.records;
+    if (!Array.isArray(records) || records.length > 20000 || !records.every(isSnipperRecord)) {
+      res.status(400).json({ error: 'Records must be a valid SNIPPER record array.' });
+      return;
+    }
+    const ids = new Set<string>();
+    for (const record of records) {
+      if (ids.has(record.id) || record.id !== `${record.symbol}:${record.date}` || record.high < record.low) {
+        res.status(400).json({ error: 'SNIPPER record IDs must be unique and match symbol/date; high must be at least low.' });
+        return;
+      }
+      ids.add(record.id);
+    }
+    try {
+      writeSnipperDatabase(records);
+      snipperRecords = records;
+      res.json({ saved: records.length });
+    } catch {
+      res.status(500).json({ error: 'Could not persist SNIPPER records.' });
+    }
+  });
+
+  app.post('/api/snipper/backfill-december', (_req: Request, res: Response) => {
+    const records = snipperRecords.filter((record) => record.date >= '2026-12-01' && record.date <= '2026-12-31');
+    res.json({
+      imported: records.length,
+      skippedExisting: 0,
+      skippedMissing: [],
+      records: snipperRecords,
+      source: 'saved-exchange-history',
+    });
+  });
+
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ status: 'ok', service: 'NiftyDesk API' });
   });
@@ -752,7 +892,10 @@ async function startServer() {
           const closes = (json.chart?.result?.[0]?.indicators?.quote?.[0]?.close ?? []).filter(
             (v): v is number => typeof v === 'number' && Number.isFinite(v)
           );
-          const price = meta?.regularMarketPrice ?? closes[closes.length - 1] ?? item.fallback;
+          const price = meta?.regularMarketPrice ?? closes[closes.length - 1];
+          if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
+            throw new Error('Yahoo returned no market price.');
+          }
           const prev =
             closes.length >= 2
               ? closes[closes.length - 2]
@@ -953,7 +1096,7 @@ async function startServer() {
   app.get('/api/upstox/options', async (req: Request, res: Response) => {
     const accessToken = process.env.UPSTOX_ACCESS_TOKEN?.trim();
     if (!accessToken) {
-      res.json({ connected: false, source: 'modelled_from_spot' });
+      res.json({ connected: false, source: 'modelled_from_spot', error: 'Upstox access token is not configured.' });
       return;
     }
 
@@ -973,7 +1116,7 @@ async function startServer() {
         : meta?.nearestExpiry ?? '';
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(expiryDate)) {
-      res.json({ connected: false, source: 'modelled_from_spot', error: 'No active expiry found.' });
+      res.json({ connected: false, source: 'modelled_from_spot', error: meta?.error ?? 'No active expiry found.' });
       return;
     }
 
@@ -991,19 +1134,46 @@ async function startServer() {
     const url = `https://api.upstox.com/v2/option/chain?${params.toString()}`;
 
     try {
-      const resp = await fetch(url, {
-        headers: {
-          Accept: 'application/json',
-          Authorization: `Bearer ${accessToken}`,
-        },
-      });
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      let resp: globalThis.Response;
+      try {
+        resp = await fetch(url, {
+          signal: controller.signal,
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
       if (!resp.ok) {
-        res.status(resp.status).json({ connected: false, source: 'modelled_from_spot', error: `Upstox returned ${resp.status}.` });
+        const responseText = await resp.text();
+        let upstreamMessage = '';
+        try {
+          const body = JSON.parse(responseText) as {
+            message?: string;
+            error?: string;
+            errors?: Array<{ message?: string; error?: string }>;
+          };
+          upstreamMessage = body.errors?.[0]?.message ?? body.errors?.[0]?.error ?? body.message ?? body.error ?? '';
+        } catch {
+          upstreamMessage = responseText.slice(0, 240);
+        }
+        const reason = upstreamMessage ? ` ${upstreamMessage}` : '';
+        res.status(resp.status).json({
+          connected: false,
+          source: 'modelled_from_spot',
+          error: `Upstox option chain returned HTTP ${resp.status}.${reason}`,
+        });
         return;
       }
 
       const raw = (await resp.json()) as {
         status?: string;
+        message?: string;
+        errors?: Array<{ message?: string; error?: string }>;
         data?: Array<{
           expiry?: string;
           strike_price: number;
@@ -1038,9 +1208,19 @@ async function startServer() {
         }>;
       };
 
+      if (raw.status !== 'success') {
+        const reason = raw.errors?.[0]?.message ?? raw.errors?.[0]?.error ?? raw.message;
+        res.status(502).json({
+          connected: false,
+          source: 'modelled_from_spot',
+          error: reason ? `Upstox option chain failed: ${reason}` : 'Upstox returned an unsuccessful option-chain response.',
+        });
+        return;
+      }
+
       const rawRows = raw.data ?? [];
       if (rawRows.length === 0) {
-        res.json({ connected: false, source: 'modelled_from_spot', error: 'No strikes returned for expiry.' });
+        res.json({ connected: false, source: 'modelled_from_spot', error: `Upstox returned no strikes for expiry ${expiryDate}.` });
         return;
       }
 
@@ -1134,6 +1314,16 @@ async function startServer() {
         };
       });
 
+      const atmRow = rows.find((r) => r.isAtm);
+      if (!atmRow || atmRow.ce.ltp <= 0 || atmRow.pe.ltp <= 0) {
+        res.json({
+          connected: false,
+          source: 'modelled_from_spot',
+          error: `Upstox returned the ${expiryDate} chain, but ATM CE/PE prices are missing or zero.`,
+        });
+        return;
+      }
+
       let maxPain = atmStrike;
       let minPainVal = Infinity;
       for (const candidate of rows) {
@@ -1148,7 +1338,6 @@ async function startServer() {
         }
       }
 
-      const atmRow = rows.find((r) => r.isAtm) ?? rows[Math.floor(rows.length / 2)];
       const atmIv = Number((((atmRow?.ce.iv ?? 0) + (atmRow?.pe.iv ?? 0)) / 2).toFixed(2));
       const daysToExpiry = Math.max(
         1,
@@ -1461,6 +1650,31 @@ async function startServer() {
     }
   });
 
+  const loginStates = new Map<string, number>();
+  function loginState() {
+    for (const [state, expires] of loginStates) if (expires <= Date.now()) loginStates.delete(state);
+    const state = randomUUID();
+    loginStates.set(state, Date.now() + 10 * 60_000);
+    return state;
+  }
+
+  app.get('/api/upstox/connect', (_req: Request, res: Response) => {
+    const apiKey = process.env.UPSTOX_API_KEY?.trim();
+    const baseAppUrl = process.env.APP_URL?.replace(/\/$/, '') || 'http://localhost:3000';
+    const redirectUri = process.env.UPSTOX_REDIRECT_URI?.trim() || `${baseAppUrl}/api/upstox/callback`;
+    if (!apiKey) {
+      res.status(400).send('UPSTOX_API_KEY is not configured.');
+      return;
+    }
+    const params = new URLSearchParams({
+      response_type: 'code',
+      state: loginState(),
+      client_id: apiKey,
+      redirect_uri: redirectUri,
+    });
+    res.redirect(`https://api.upstox.com/v2/login/authorization/dialog?${params.toString()}`);
+  });
+
   app.post('/api/upstox/auth-url', (_req: Request, res: Response) => {
     const apiKey = process.env.UPSTOX_API_KEY?.trim();
     const baseAppUrl = process.env.APP_URL?.replace(/\/$/, '') || 'http://localhost:3000';
@@ -1468,14 +1682,14 @@ async function startServer() {
 
     if (!apiKey) {
       res.status(400).json({
-        error:
-          'UPSTOX_API_KEY is not configured yet. Add it in server Secrets.',
+        error: 'UPSTOX_API_KEY is not configured. Add it to .env first.',
       });
       return;
     }
 
     const params = new URLSearchParams({
       response_type: 'code',
+      state: loginState(),
       client_id: apiKey,
       redirect_uri: redirectUri,
     });
@@ -1483,6 +1697,70 @@ async function startServer() {
     res.json({
       authUrl: `https://api.upstox.com/v2/login/authorization/dialog?${params.toString()}`,
     });
+  });
+
+  app.get('/api/upstox/callback', async (req: Request, res: Response) => {
+    const state = String(req.query.state ?? '');
+    const expires = loginStates.get(state);
+    loginStates.delete(state);
+    if (!expires || expires <= Date.now()) {
+      res.status(400).send('Login expired. Start Connect Upstox again in the app.');
+      return;
+    }
+    const code = String(req.query.code ?? '').trim();
+    const apiKey = process.env.UPSTOX_API_KEY?.trim();
+    const apiSecret = process.env.UPSTOX_API_SECRET?.trim();
+    const baseAppUrl = process.env.APP_URL?.replace(/\/$/, '') || 'http://localhost:3000';
+    const redirectUri = process.env.UPSTOX_REDIRECT_URI?.trim() || `${baseAppUrl}/api/upstox/callback`;
+
+    if (!code) {
+      res.status(400).send('Missing Upstox auth code.');
+      return;
+    }
+    if (!apiKey || !apiSecret) {
+      res.status(400).send('UPSTOX_API_KEY/UPSTOX_API_SECRET not configured on server.');
+      return;
+    }
+
+    try {
+      const body = new URLSearchParams({
+        code,
+        client_id: apiKey,
+        client_secret: apiSecret,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+      });
+      const tokenResp = await fetch('https://api.upstox.com/v2/login/authorization/token', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: body.toString(),
+      });
+      const tokenJson = (await tokenResp.json()) as { access_token?: string; message?: string };
+      if (!tokenResp.ok || !tokenJson.access_token) {
+        res.status(tokenResp.status).send(`Upstox token exchange failed: ${tokenJson.message ?? 'unknown error'}`);
+        return;
+      }
+
+      try {
+        persistUpstoxAccessToken(tokenJson.access_token);
+      } catch {
+        res.status(500).send('Upstox login succeeded, but the token could not be saved. Check .env file permissions.');
+        return;
+      }
+      process.env.UPSTOX_ACCESS_TOKEN = tokenJson.access_token;
+      // Clear caches so live data is fetched immediately
+      historyCache.clear();
+      optionChainCache.clear();
+      contractCandleCache.clear();
+      contractMetaCache.clear();
+
+      res.redirect('/?upstox=connected');
+    } catch (err) {
+      res.status(500).send(`Upstox callback error: ${err instanceof Error ? err.message : 'unknown'}`);
+    }
   });
 
   app.get('/api/upstox/candles', async (req: Request, res: Response) => {

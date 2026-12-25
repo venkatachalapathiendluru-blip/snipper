@@ -46,6 +46,7 @@ import {
   type BacktestResult,
   type Candle,
   type DailyLevel,
+  type HistoryResponse,
   type DrawingTool,
   type ManualDrawing,
   type ManualDrawingPoint,
@@ -81,8 +82,10 @@ import {
 } from '../engine/indicators';
 import { OrderTicketModal } from './OrderTicketModal';
 import { ChainSettingsModal } from './ChainSettingsModal';
+import { deriveSnipperRecord, squareTradeLevels, type SnipperRecord } from '../engine/snipper';
 
 interface GrowwTerminalProps {
+  snipperRecords: SnipperRecord[];
   quotes: TickerQuote[];
   symbol: SymbolId;
   onSymbolChange: (s: SymbolId) => void;
@@ -91,6 +94,7 @@ interface GrowwTerminalProps {
   range: RangeId;
   onRangeChange: (r: RangeId) => void;
   spotCandles: Candle[];
+  historySource: HistoryResponse['source'] | null;
   loading: boolean;
   onRefresh: () => void;
   dailyLevels: DailyLevel[];
@@ -125,6 +129,7 @@ function formatOiCompact(val: number): string {
 }
 
 export function GrowwTerminal({
+  snipperRecords,
   quotes,
   symbol,
   onSymbolChange,
@@ -133,6 +138,7 @@ export function GrowwTerminal({
   range,
   onRangeChange,
   spotCandles,
+  historySource,
   loading,
   onRefresh,
   dailyLevels,
@@ -154,12 +160,14 @@ export function GrowwTerminal({
 }: GrowwTerminalProps) {
   const symbolMeta = SYMBOL_CATALOG[symbol];
   const activeQuote = quotes.find((q) => q.id === symbol) ?? null;
+  const snipperRecord = [...snipperRecords].filter((record) => record.symbol === symbol).sort((a, b) => a.date.localeCompare(b.date)).at(-1);
 
   const fallbackExpiry = useMemo(() => getUpcomingExpiries()[0], []);
 
   // Live Upstox Option Chain (auto resolves real nearest expiry + real lot size for NIFTY, SENSEX, BANKNIFTY, FINNIFTY)
   const [liveChain, setLiveChain] = useState<OptionChainSnapshot | null>(null);
   const [liveChainLoading, setLiveChainLoading] = useState(false);
+  const [liveChainError, setLiveChainError] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -170,19 +178,25 @@ export function GrowwTerminal({
         const resp = await fetch(
           `/api/upstox/options?symbol=${encodeURIComponent(symbol)}&expiry=auto`
         );
-        if (!resp.ok) {
-          if (active) setLiveChain(null);
-          return;
-        }
         const json = (await resp.json()) as {
           connected?: boolean;
+          error?: string;
           chain?: OptionChainSnapshot;
         };
         if (active) {
-          setLiveChain(json.connected && json.chain ? json.chain : null);
+          if (resp.ok && json.connected && json.chain) {
+            setLiveChain(json.chain);
+            setLiveChainError('');
+          } else {
+            setLiveChain(null);
+            setLiveChainError(json.error ?? `Upstox returned HTTP ${resp.status}.`);
+          }
         }
       } catch {
-        if (active) setLiveChain(null);
+        if (active) {
+          setLiveChain(null);
+          setLiveChainError('Could not reach the Upstox option feed.');
+        }
       } finally {
         if (active && initial) setLiveChainLoading(false);
       }
@@ -476,7 +490,10 @@ export function GrowwTerminal({
   );
 
   const activeCandles = selectedInstrument.mode === 'option' ? optionCandles : spotCandles;
-  const activeDailyLevels = selectedInstrument.mode === 'option' ? optionDailyLevels : dailyLevels;
+  const activeDailyLevels =
+    selectedInstrument.mode === 'option'
+      ? optionDailyLevels
+      : dailyLevels.filter((level) => level.rank <= 2);
   const activeEma20 = selectedInstrument.mode === 'option' ? optEma20 : ema20;
   const activeEma50 = selectedInstrument.mode === 'option' ? optEma50 : ema50;
   const activeVwap = selectedInstrument.mode === 'option' ? optVwap : vwap;
@@ -487,6 +504,46 @@ export function GrowwTerminal({
           selectedInstrument.type === 'CE' ? 'Call' : 'Put'
         }`
       : `${symbolMeta.displayName} · Spot`;
+
+  const recentFundflowStrike = useMemo(() => {
+    if (!snipperRecord || chain.rows.length === 0) return null;
+    return chain.rows.reduce((nearest, row) =>
+      Math.abs(row.strike - snipperRecord.fundFlow) < Math.abs(nearest.strike - snipperRecord.fundFlow)
+        ? row
+        : nearest
+    , chain.rows[0]).strike;
+  }, [chain.rows, snipperRecord]);
+
+  const showSnipperOptionMark =
+    Boolean(snipperRecord) &&
+    selectedInstrument.mode === 'option' &&
+    selectedRow.strike === recentFundflowStrike;
+  const trackedSnipper = snipperRecord ? deriveSnipperRecord(snipperRecord) : null;
+  const snipperDateTag = snipperRecord ? new Date(`${snipperRecord.date}T00:00:00`).toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+  }) : '';
+  const fundflowLines = trackedSnipper?.potential === 'CE'
+    ? [
+        { price: trackedSnipper.high2, label: 'H2 / T1', color: '#008C6A', rgb: '0, 140, 106' },
+        { price: trackedSnipper.high1, label: 'H1 / T2', color: '#008C6A', rgb: '0, 140, 106' },
+        { price: trackedSnipper.low2, label: 'L2 / SL1', color: '#D84F37', rgb: '216, 79, 55' },
+        { price: trackedSnipper.low1, label: 'L1 / SL2', color: '#D84F37', rgb: '216, 79, 55' },
+      ]
+    : trackedSnipper?.potential === 'PE'
+    ? [
+        { price: trackedSnipper.low2, label: 'L2 / T1', color: '#008C6A', rgb: '0, 140, 106' },
+        { price: trackedSnipper.low1, label: 'L1 / T2', color: '#008C6A', rgb: '0, 140, 106' },
+        { price: trackedSnipper.high2, label: 'H2 / SL1', color: '#D84F37', rgb: '216, 79, 55' },
+        { price: trackedSnipper.high1, label: 'H1 / SL2', color: '#D84F37', rgb: '216, 79, 55' },
+      ]
+    : [];
+  const squareEntryBasis = trackedSnipper?.potential === 'CE'
+    ? snipperRecord?.ce
+    : trackedSnipper?.potential === 'PE'
+    ? snipperRecord?.pe
+    : undefined;
+  const squareLevels = squareTradeLevels(squareEntryBasis ?? 0);
 
   const maxOi = useMemo(
     () => Math.max(1, ...chain.rows.flatMap((r) => [r.ce.oi, r.pe.oi])),
@@ -533,6 +590,8 @@ export function GrowwTerminal({
   const ema50SeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const vwapSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const snipperPriceLineRef = useRef<ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']> | null>(null);
+  const squarePriceLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>>>([]);
 
   const overlayStateRef = useRef({
     candles: activeCandles,
@@ -552,6 +611,7 @@ export function GrowwTerminal({
     draftStart,
     draftCursor,
     activeTool,
+    fundflowLines,
   });
 
   useEffect(() => {
@@ -573,6 +633,7 @@ export function GrowwTerminal({
       draftStart,
       draftCursor,
       activeTool,
+      fundflowLines,
     };
   }, [
     activeCandles,
@@ -592,6 +653,7 @@ export function GrowwTerminal({
     draftStart,
     draftCursor,
     activeTool,
+    fundflowLines,
   ]);
 
   const timeToX = (chart: IChartApi, t: number): number | null => {
@@ -718,9 +780,50 @@ export function GrowwTerminal({
           : 'rgba(124, 126, 140, 0.11)';
         ctx.fillRect(plotWidth - w, Math.min(yH, yL) + 0.5, w, Math.max(1.5, Math.abs(yL - yH) - 1));
       }
+
+      const pocY = series.priceToCoordinate(st.volumeProfile.poc);
+      if (pocY !== null && pocY >= 8 && pocY <= plotHeight - 6) {
+        ctx.beginPath();
+        ctx.strokeStyle = 'rgba(83, 103, 245, 0.9)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 3]);
+        ctx.moveTo(0, pocY);
+        ctx.lineTo(plotWidth, pocY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const tag = `POC ${st.volumeProfile.poc.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        const tagWidth = ctx.measureText(tag).width;
+        ctx.fillStyle = 'rgba(83, 103, 245, 0.12)';
+        ctx.fillRect(plotWidth - tagWidth - 12, pocY - 15, tagWidth + 8, 14);
+        ctx.fillStyle = '#4353C8';
+        ctx.fillText(tag, plotWidth - tagWidth - 8, pocY - 5);
+      }
     }
 
-    // Last 5 Trading Days High & Low Lines with Text Labels (ON BY DEFAULT)
+    if (st.mode === 'spot' && st.fundflowLines.length > 0) {
+      for (const level of st.fundflowLines) {
+        const y = series.priceToCoordinate(level.price);
+        if (y === null || y < 8 || y > plotHeight - 6) continue;
+        ctx.beginPath();
+        ctx.strokeStyle = `rgba(${level.rgb}, 0.8)`;
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([7, 4]);
+        ctx.moveTo(0, y);
+        ctx.lineTo(plotWidth, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const tag = `${level.label} · ${level.price.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        const tw = ctx.measureText(tag).width;
+        ctx.fillStyle = `rgba(${level.rgb}, 0.13)`;
+        ctx.fillRect(plotWidth - tw - 12, y - 15, tw + 8, 14);
+        ctx.fillStyle = level.color;
+        ctx.fillText(tag, plotWidth - tw - 8, y - 5);
+      }
+    }
+
+    // Last 2 Trading Days High & Low Lines with Text Labels (ON BY DEFAULT)
     if (st.overlays.dailyLevels && st.dailyLevels.length > 0) {
       const usedYs: number[] = [];
       const resolveY = (rawY: number) => {
@@ -1146,8 +1249,47 @@ export function GrowwTerminal({
   ]);
 
   useEffect(() => {
+    const series = candleSeriesRef.current;
+    if (!series || chartMode !== 'engine') return;
+
+    if (snipperPriceLineRef.current) {
+      series.removePriceLine(snipperPriceLineRef.current);
+      snipperPriceLineRef.current = null;
+    }
+    for (const line of squarePriceLinesRef.current) series.removePriceLine(line);
+    squarePriceLinesRef.current = [];
+    if (showSnipperOptionMark) {
+      snipperPriceLineRef.current = series.createPriceLine({
+        price: trackedSnipper?.sniper ?? 0,
+        color: '#008C6A',
+        lineWidth: 2,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: `${snipperDateTag} SNIPPER`,
+      });
+      if (squareLevels && selectedInstrument.type === trackedSnipper?.potential) {
+        squarePriceLinesRef.current = [
+          series.createPriceLine({ price: squareLevels.target1, color: '#008C6A', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'Target 1 square' }),
+          series.createPriceLine({ price: squareLevels.target2, color: '#00B386', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'Target 2 square' }),
+          series.createPriceLine({ price: squareLevels.stop1, color: '#D84F37', lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: true, title: 'Stop 1 square' }),
+          series.createPriceLine({ price: squareLevels.stop2, color: '#EB5B3C', lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: true, title: 'Stop 2 square' }),
+        ];
+      }
+    }
+
+    return () => {
+      if (snipperPriceLineRef.current) {
+        series.removePriceLine(snipperPriceLineRef.current);
+      }
+      for (const line of squarePriceLinesRef.current) series.removePriceLine(line);
+      squarePriceLinesRef.current = [];
+      snipperPriceLineRef.current = null;
+    };
+  }, [chartMode, showSnipperOptionMark, trackedSnipper?.sniper, trackedSnipper?.potential, squareLevels?.target1, squareLevels?.target2, squareLevels?.stop1, squareLevels?.stop2, snipperDateTag, selectedInstrument.type]);
+
+  useEffect(() => {
     if (chartMode === 'engine') requestAnimationFrame(drawOverlays);
-  }, [highlightedDayKey, overlays, activeDailyLevels, focusedSignal, focusedTrade, chartMode, showMsr, drawings, draftStart, draftCursor]);
+  }, [highlightedDayKey, overlays, activeDailyLevels, focusedSignal, focusedTrade, chartMode, showMsr, drawings, draftStart, draftCursor, fundflowLines]);
 
   useEffect(() => {
     if (chartMode !== 'engine' || !chartRef.current || spotCandles.length === 0) return;
@@ -1313,6 +1455,11 @@ export function GrowwTerminal({
                 isCurrent ? 'bg-[#EBFCF7] text-[#1E2233] font-semibold' : 'text-[#44475B] hover:bg-[#F3F4F6]'
               }`}
             >
+              <span
+                aria-label={q.live ? 'Live quote' : 'Fallback price'}
+                title={q.live ? 'Live market quote' : 'Live quote unavailable; fallback price shown'}
+                className={`h-1.5 w-1.5 rounded-full ${q.live ? 'bg-[#00B386]' : 'bg-[#D97706]'}`}
+              />
               <span className="font-sans font-semibold">{q.label}</span>
               <span>{formatPrice(q.price)}</span>
               <span className={up ? 'text-[#00B386]' : 'text-[#EB5B3C]'}>
@@ -1333,6 +1480,29 @@ export function GrowwTerminal({
           <div className="h-10 px-3 border-b border-[#ECEDF0] bg-white flex items-center justify-between gap-2 relative z-30">
             <div className="flex items-center gap-2 min-w-0">
               <span className="text-xs font-semibold text-[#1E2233] truncate">{activeTitle}</span>
+              {historySource && (
+                <span
+                  title={`Chart candle source: ${historySource.replaceAll('_', ' ')}`}
+                  className={`rounded px-1.5 py-0.5 text-[9px] font-semibold whitespace-nowrap ${
+                    historySource === 'upstox_live' || historySource === 'yahoo_live'
+                      ? 'bg-[#E9F8F2] text-[#008C6A]'
+                      : 'bg-[#FFF5E8] text-[#9A5B00]'
+                  }`}
+                >
+                  {historySource === 'upstox_live'
+                    ? 'Upstox candles'
+                    : historySource === 'yahoo_live'
+                    ? 'Yahoo candles'
+                    : historySource === 'calibrated_archive'
+                    ? 'Archive candles'
+                    : 'CSV candles'}
+                </span>
+              )}
+              {showSnipperOptionMark && (
+                <span className="px-2 py-0.5 text-[10px] font-semibold text-[#008C6A] bg-[#E9F8F2] rounded whitespace-nowrap shrink-0">
+                  {snipperDateTag} SNIPPER {trackedSnipper?.sniper.toFixed(3)}
+                </span>
+              )}
               {selectedInstrument.mode === 'option' && (
                 <button
                   type="button"
@@ -1738,6 +1908,13 @@ export function GrowwTerminal({
                     <span className="text-[10px] text-[#7C7E8C]">{chain.daysToExpiry} DTE</span>
                   </div>
                 </div>
+                {snipperRecord && recentFundflowStrike !== null && (
+                  <div className="flex items-center justify-between gap-2 border-b border-[#DCE2FF] bg-[#F3F5FF] px-3.5 py-1.5 text-[10px]">
+                    <span className="font-semibold text-[#4353C8]">Recent fundflow · {snipperDateTag}</span>
+                    <span className="font-mono tabular-nums text-[#344054]">{formatPrice(snipperRecord.fundFlow)}</span>
+                    <span className="rounded bg-white px-1.5 py-0.5 font-semibold text-[#4353C8]">Nearest {formatPrice(recentFundflowStrike)}</span>
+                  </div>
+                )}
 
                 {/* Column Header */}
                 {showGreeks ? (
@@ -1776,6 +1953,7 @@ export function GrowwTerminal({
                     const isSupport = showMsr && row.strike === supportStrike;
                     const isResist = showMsr && row.strike === resistanceStrike;
                     const isMaxPain = showMsr && row.strike === chain.maxPain;
+                    const isRecentFundflow = row.strike === recentFundflowStrike;
 
                     return (
                       <div key={row.strike}>
@@ -1795,7 +1973,7 @@ export function GrowwTerminal({
                         {showGreeks ? (
                           <div
                             className={`group grid grid-cols-7 items-center px-2 py-2 font-mono tabular-nums text-[10px] ${
-                              ceActive || peActive ? 'bg-[#EBFCF7]' : row.isAtm ? 'bg-[#F8F9FB]' : 'hover:bg-[#F8F9FB]'
+                              ceActive || peActive ? 'bg-[#EBFCF7]' : isRecentFundflow ? 'bg-[#EEF1FF] ring-1 ring-inset ring-[#AAB7FF]' : row.isAtm ? 'bg-[#F8F9FB]' : 'hover:bg-[#F8F9FB]'
                             }`}
                           >
                             <span className="text-center text-[#7C7E8C]">{row.ce.iv.toFixed(1)}</span>
@@ -1820,6 +1998,7 @@ export function GrowwTerminal({
                               <span className="text-[11px] font-semibold text-[#1E2233]">
                                 {row.strike}
                               </span>
+                                {isRecentFundflow && <span title={`Nearest strike to recent fundflow ${formatPrice(snipperRecord?.fundFlow ?? 0)}`} className="rounded bg-[#4353C8] px-1 text-[8px] font-bold text-white">FF</span>}
                               <div className="flex items-center gap-0.5 mt-0.5">
                                 {isMaxPain && <span className="px-1 rounded text-[8px] font-bold bg-[#FEF3C7] text-[#B45309]">M</span>}
                                 {isSupport && <span className="px-1 rounded text-[8px] font-bold bg-[#EBFCF7] text-[#008B68]">S</span>}
@@ -1850,6 +2029,8 @@ export function GrowwTerminal({
                             className={`group relative grid grid-cols-3 items-center px-2.5 py-2.5 transition-colors font-mono tabular-nums ${
                               ceActive || peActive
                                 ? 'bg-[#EBFCF7]'
+                                : isRecentFundflow
+                                ? 'bg-[#EEF1FF] ring-1 ring-inset ring-[#AAB7FF]'
                                 : row.isAtm
                                 ? 'bg-[#F8F9FB]'
                                 : 'hover:bg-[#F8F9FB]'
@@ -1898,6 +2079,7 @@ export function GrowwTerminal({
                                 <span className="text-xs font-semibold text-[#1E2233]">
                                   {row.strike.toLocaleString('en-IN')}
                                 </span>
+                                {isRecentFundflow && <span title={`Nearest strike to recent fundflow ${formatPrice(snipperRecord?.fundFlow ?? 0)}`} className="rounded bg-[#4353C8] px-1 text-[8px] font-bold text-white">FF</span>}
                                 {isMaxPain && <span className="px-1 rounded text-[8px] font-bold bg-[#FEF3C7] text-[#B45309]">M</span>}
                                 {isSupport && <span className="px-1 rounded text-[8px] font-bold bg-[#EBFCF7] text-[#008B68]">S</span>}
                                 {isResist && <span className="px-1 rounded text-[8px] font-bold bg-[#FEF2F0] text-[#C94126]">R</span>}
@@ -1955,14 +2137,27 @@ export function GrowwTerminal({
                   })}
                 </div>
 
+                {liveChainError && !liveChainLoading && (
+                  <div role="status" className="flex items-start justify-between gap-2 border-t border-[#F2D7A5] bg-[#FFFAF0] px-3 py-2 text-[10px] leading-relaxed text-[#76551B]">
+                    <span className="min-w-0">{liveChainError}</span>
+                    <button type="button" onClick={() => onNavigateTab('data')} className="shrink-0 font-semibold underline underline-offset-2">
+                      Upstox settings
+                    </button>
+                  </div>
+                )}
+
                 {/* Live Feed Footer */}
                 <div className="px-3 py-1.5 border-t border-[#ECEDF0] bg-[#F8F9FB] text-[10px] flex items-center justify-between">
-                  <span className={isLiveOptionChain ? 'text-[#008B68] font-medium' : 'text-[#7C7E8C]'}>
+                  <span title={liveChainError || undefined} className={isLiveOptionChain ? 'text-[#008B68] font-medium' : 'text-[#7C7E8C]'}>
                     {isLiveOptionChain
                       ? `Upstox Live · Lot ${activeLotSize}`
                       : liveChainLoading
                       ? 'Connecting Upstox...'
-                      : 'Spot Live · Modelled'}
+                      : liveChainError
+                      ? 'Upstox unavailable · Modelled options'
+                      : activeQuote?.live
+                      ? 'Live spot · Modelled options'
+                      : 'Fallback spot · Modelled options'}
                   </span>
                   <span className="font-mono text-[#7C7E8C] tabular-nums">
                     PCR {chain.pcr.toFixed(2)} · MP {chain.maxPain}

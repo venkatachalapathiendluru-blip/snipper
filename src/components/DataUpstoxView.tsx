@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { Upload, Download, RefreshCw, ShieldCheck, KeyRound, Database } from 'lucide-react';
+import { Upload, Download, RefreshCw, ShieldCheck, KeyRound, Database, Link2, CheckCircle2, AlertCircle } from 'lucide-react';
 import type { Candle, HistoryResponse, UpstoxStatus } from '../types/trading';
 import { formatIstDateTime, formatPrice } from '../engine/indicators';
 import { downloadCandlesCsv, parseOhlcvCsv } from '../utils/csv';
@@ -24,6 +24,7 @@ export function DataUpstoxView({
   const [upstoxStatus, setUpstoxStatus] = useState<UpstoxStatus | null>(null);
   const [authMessage, setAuthMessage] = useState<string | null>(null);
   const [checkingUpstox, setCheckingUpstox] = useState(false);
+  const [connecting, setConnecting] = useState(false);
 
   const fetchUpstoxStatus = async () => {
     setCheckingUpstox(true);
@@ -40,6 +41,18 @@ export function DataUpstoxView({
 
   useEffect(() => {
     fetchUpstoxStatus();
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('upstox') === 'connected') {
+      setAuthMessage('Upstox connected. Live data is now enabled for this server session.');
+      fetchUpstoxStatus();
+      onRefreshHistory();
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('upstox');
+      window.history.replaceState({}, '', `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`);
+    }
   }, []);
 
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
@@ -66,18 +79,21 @@ export function DataUpstoxView({
     e.target.value = '';
   };
 
-  const handleRequestAuthUrl = async () => {
+  const handleConnectUpstox = async () => {
     setAuthMessage(null);
+    setConnecting(true);
     try {
       const resp = await fetch('/api/upstox/auth-url', { method: 'POST' });
       const json = (await resp.json()) as { authUrl?: string; error?: string };
-      if (!resp.ok) {
-        setAuthMessage(json.error ?? 'Upstox keys are optional and not configured yet.');
+      if (!resp.ok || !json.authUrl) {
+        setAuthMessage(json.error ?? 'Could not start Upstox connection.');
         return;
       }
-      setAuthMessage(`OAuth URL ready: ${json.authUrl}`);
+      window.location.href = json.authUrl;
     } catch {
       setAuthMessage('Could not reach /api/upstox/auth-url.');
+    } finally {
+      setConnecting(false);
     }
   };
 
@@ -124,6 +140,7 @@ export function DataUpstoxView({
                 <div className="font-semibold text-[#1E2233] mt-0.5 capitalize">
                   {history.source.replace('_', ' ')}
                 </div>
+                <div className="mt-1 text-[11px] leading-relaxed text-[#7C7E8C]">{history.sourceNote}</div>
               </div>
               <div>
                 <div className="text-[#7C7E8C]">Candles</div>
@@ -203,9 +220,29 @@ export function DataUpstoxView({
             </button>
           </div>
 
-          <p className="text-xs text-[#7C7E8C] leading-relaxed">
-            Currently using only your available environment variables (live NSE historical data + live-spot options pricing). Add Upstox keys later if you want live broker option chain ticks.
-          </p>
+          <div
+            className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-xs ${
+              upstoxStatus?.hasAccessToken
+                ? 'bg-[#EBFCF7] border-[#00D09C]/40 text-[#008B68]'
+                : 'bg-[#FFF8E8] border-[#F6D98A] text-[#8A6500]'
+            }`}
+          >
+            {upstoxStatus?.hasAccessToken ? (
+              <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+            )}
+            <div>
+              <div className="font-semibold">
+                {upstoxStatus?.hasAccessToken ? 'Upstox token configured' : 'Upstox not connected'}
+              </div>
+              <div className="mt-0.5 opacity-90">
+                {upstoxStatus?.hasAccessToken
+                  ? 'Tokens obtained through Connect Upstox are saved for server restarts. Feed labels confirm validity; standard Upstox access tokens expire daily at 3:30 AM.'
+                  : 'Connect Upstox to fetch live broker option chain and candles. Without it the app uses Yahoo/calibrated fallbacks.'}
+              </div>
+            </div>
+          </div>
 
           <div className="divide-y divide-[#F0F1F4] border-y border-[#F0F1F4] text-xs">
             {[
@@ -217,7 +254,7 @@ export function DataUpstoxView({
               <div key={item.name} className="flex items-center justify-between py-2.5">
                 <span className="font-mono text-[#44475B]">{item.name}</span>
                 <span className={item.ok ? 'text-[#00B386] font-semibold' : 'text-[#7C7E8C]'}>
-                  {item.ok ? 'Connected' : 'Optional'}
+                  {item.ok ? 'Configured' : 'Missing'}
                 </span>
               </div>
             ))}
@@ -228,14 +265,23 @@ export function DataUpstoxView({
               <ShieldCheck className="w-3.5 h-3.5 text-[#00B386] shrink-0" />
               <span>Keys stay server-side only</span>
             </div>
-            <button
-              type="button"
-              onClick={handleRequestAuthUrl}
-              className="px-3.5 py-2 text-xs font-semibold text-[#44475B] border border-[#ECEDF0] hover:bg-[#F8F9FB] rounded-lg transition-colors cursor-pointer"
-            >
-              Test OAuth URL
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleConnectUpstox}
+                disabled={connecting || !upstoxStatus?.hasApiKey}
+                className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#5367F5] hover:bg-[#4458E0] rounded-lg disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                {connecting ? 'Redirecting...' : upstoxStatus?.hasAccessToken ? 'Reconnect Upstox' : 'Connect Upstox'}
+              </button>
+            </div>
           </div>
+          {upstoxStatus && !upstoxStatus.hasApiKey && (
+            <p className="text-[11px] text-[#7C7E8C]">
+              Add `UPSTOX_API_KEY` and `UPSTOX_API_SECRET` in <span className="font-mono">.env</span>, then restart the server to enable connect.
+            </p>
+          )}
 
           {authMessage && (
             <p className="text-xs text-[#44475B] bg-[#F8F9FB] border border-[#ECEDF0] rounded-lg px-3 py-2 break-all">

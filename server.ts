@@ -2,12 +2,24 @@ import express, { type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { mountPairTrading } from './pairTrading';
 import { mountHlcTrading } from './hlcTrading';
+import { mountAlgoEngine } from './algoEngine';
 import dotenv from 'dotenv';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { SNIPPER_SEED, type SnipperRecord } from './src/engine/snipper';
+import {
+  DEFAULT_SNIPPER_FORMULA,
+  deriveSnipperRecord,
+  isSnipperFormulaId,
+  SNIPPER_FACTOR,
+  SNIPPER_FORMULAS,
+  SNIPPER_SEED,
+  type SnipperFormulaId,
+  type SnipperRecord,
+} from './src/engine/snipper';
+import { closedHlcBars } from './src/engine/hlcReplay';
+import { getIstDateKey } from './src/engine/indicators';
 
 dotenv.config();
 
@@ -67,7 +79,7 @@ function persistUpstoxAccessToken(token: string) {
   }
 }
 
-type SymbolId = 'NIFTY50' | 'SENSEX' | 'BANKNIFTY' | 'FINNIFTY';
+type SymbolId = 'NIFTY50' | 'SENSEX' | 'BANKNIFTY' | 'INDIAVIX' | 'CRUDEOIL' | 'GOLD' | 'USDINR';
 type TimeframeId = '5m' | '15m' | '1h' | '1d';
 type RangeId = '5d' | '1mo' | '3mo' | '6mo' | '1y';
 
@@ -127,16 +139,49 @@ const SYMBOLS: Record<SymbolId, SymbolConfig> = {
     basePrice: 62977,
     dailyVol: 0.0108,
   },
-  FINNIFTY: {
-    id: 'FINNIFTY',
-    displayName: 'NIFTY Financial Services',
-    yahooTicker: 'NIFTY_FIN_SERVICE.NS',
-    tradingViewSymbol: 'NSE:CNXFINANCE',
-    upstoxInstrumentKey: 'NSE_INDEX|Nifty Fin Service',
-    lotSize: 65,
-    tickSize: 0.05,
-    basePrice: 28273,
-    dailyVol: 0.0094,
+  INDIAVIX: {
+    id: 'INDIAVIX',
+    displayName: 'India VIX',
+    yahooTicker: '^INDIAVIX',
+    tradingViewSymbol: 'NSE:INDIAVIX',
+    upstoxInstrumentKey: 'NSE_INDEX|India VIX',
+    lotSize: 1,
+    tickSize: 0.01,
+    basePrice: 12.66,
+    dailyVol: 0.04,
+  },
+  CRUDEOIL: {
+    id: 'CRUDEOIL',
+    displayName: 'Crude Oil (WTI)',
+    yahooTicker: 'CL=F',
+    tradingViewSymbol: 'TVC:USOIL',
+    upstoxInstrumentKey: '',
+    lotSize: 100,
+    tickSize: 0.01,
+    basePrice: 80.93,
+    dailyVol: 0.022,
+  },
+  GOLD: {
+    id: 'GOLD',
+    displayName: 'Gold Futures',
+    yahooTicker: 'GC=F',
+    tradingViewSymbol: 'TVC:GOLD',
+    upstoxInstrumentKey: '',
+    lotSize: 100,
+    tickSize: 0.1,
+    basePrice: 3646.7,
+    dailyVol: 0.012,
+  },
+  USDINR: {
+    id: 'USDINR',
+    displayName: 'USD / INR',
+    yahooTicker: 'INR=X',
+    tradingViewSymbol: 'FX_IDC:USDINR',
+    upstoxInstrumentKey: '',
+    lotSize: 1000,
+    tickSize: 0.0025,
+    basePrice: 92.93,
+    dailyVol: 0.0035,
   },
 };
 
@@ -476,7 +521,10 @@ function generateCalibratedArchive(
     NIFTY50: 243501,
     SENSEX: 821793,
     BANKNIFTY: 521807,
-    FINNIFTY: 237409,
+    INDIAVIX: 126551,
+    CRUDEOIL: 809311,
+    GOLD: 364673,
+    USDINR: 929319,
   };
   const seed =
     seedMap[cfg.id] +
@@ -730,23 +778,28 @@ async function startServer() {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
 
-  // A single local operator shares the broker session saved in .env.
-  app.use(['/api/upstox', '/api/snipper'], (req, res, next) => {
-    const host = req.get('host') ?? '';
-    const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
+  // Protect mutating broker/algo endpoints with same-origin CSRF check while
+  // supporting both localhost and reverse-proxied preview hosts (iframe-safe).
+  app.use(['/api/upstox', '/api/snipper', '/api/algo'], (req, res, next) => {
     const origin = req.get('origin');
-    if (!local || !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)
-      || (req.method !== 'GET' && origin !== req.protocol + '://' + host)) {
-      res.status(403).json({ error: 'Open the trading app on localhost to access your broker.' });
-      return;
+    if (req.method !== 'GET' && origin) {
+      const forwardedHost = (req.get('x-forwarded-host') ?? '').split(',')[0].trim();
+      const host = forwardedHost || (req.get('host') ?? '');
+      try {
+        const originHost = new URL(origin).host;
+        if (host && originHost !== host) {
+          res.status(403).json({ error: 'Cross-origin request blocked.' });
+          return;
+        }
+      } catch {
+        res.status(403).json({ error: 'Invalid Origin header.' });
+        return;
+      }
     }
     res.set('Cache-Control', 'no-store');
     next();
   });
-  app.use((_req, res, next) => {
-    res.set('X-Frame-Options', 'DENY');
-    next();
-  });
+
   const orderDirectory = path.join(__dirname, 'data', '.hlc-orders');
   const autoActive = mountPairTrading(app, SYMBOLS, orderDirectory);
   mountHlcTrading(app, SYMBOLS, orderDirectory, autoActive);
@@ -754,8 +807,337 @@ async function startServer() {
   let snipperRecords = readSnipperDatabase();
   if (!existsSync(snipperDbPath)) writeSnipperDatabase(snipperRecords);
 
+  mountAlgoEngine(app, {
+    symbols: SYMBOLS,
+    dataDirectory: path.join(__dirname, 'data'),
+    getCandles: async (sym, interval) => {
+      const cfg = SYMBOLS[sym];
+      const token = process.env.UPSTOX_ACCESS_TOKEN?.trim();
+      const scale = cfg.id === 'BANKNIFTY' ? 1400 : 2000;
+      if (token) {
+        const upstox = await fetchUpstoxSeries(cfg.upstoxInstrumentKey, interval, '5d', token, scale);
+        if (upstox && upstox.candles.length >= 20) {
+          return { candles: upstox.candles, source: 'upstox_live' };
+        }
+      }
+      const yahoo = await fetchYahooHistory(cfg, interval, '5d');
+      if (yahoo && yahoo.candles.length >= 20) {
+        return { candles: yahoo.candles, source: 'yahoo_live' };
+      }
+      return { candles: [], source: 'unavailable' };
+    },
+    getRangeCandles: async (sym, interval, range) => {
+      const cfg = SYMBOLS[sym];
+      const token = process.env.UPSTOX_ACCESS_TOKEN?.trim();
+      const scale = cfg.id === 'BANKNIFTY' ? 1400 : 2000;
+      if (token) {
+        const upstox = await fetchUpstoxSeries(cfg.upstoxInstrumentKey, interval, range, token, scale);
+        if (upstox && upstox.candles.length >= 30) {
+          return { candles: upstox.candles, source: 'upstox_live' };
+        }
+      }
+      const yahoo = await fetchYahooHistory(cfg, interval, range);
+      if (yahoo && yahoo.candles.length >= 30) {
+        return { candles: yahoo.candles, source: 'yahoo_live' };
+      }
+      return { candles: generateCalibratedArchive(cfg, interval, range), source: 'calibrated_archive' };
+    },
+    getSnipperRecords: () => snipperRecords,
+    getPairAutoArmedSymbol: () => autoActive.getArmedSymbol(),
+    stopPairAuto: () => autoActive.stop(),
+  });
+
+  app.get('/api/algo/feeds', async (_req: Request, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    const token = process.env.UPSTOX_ACCESS_TOKEN?.trim();
+    const ids: SymbolId[] = ['NIFTY50', 'BANKNIFTY', 'SENSEX'];
+    const feeds = await Promise.all(
+      ids.map(async (id) => {
+        const cfg = SYMBOLS[id];
+        const scale = id === 'BANKNIFTY' ? 1400 : 2000;
+        if (token) {
+          const up = await fetchUpstoxSeries(cfg.upstoxInstrumentKey, '5m', '5d', token, scale);
+          if (up && up.candles.length >= 10) {
+            return {
+              symbol: id,
+              displayName: cfg.displayName,
+              lotSize: cfg.lotSize,
+              source: 'upstox_live',
+              candles: up.candles.length,
+              lastTime: up.candles[up.candles.length - 1].time,
+              lastClose: up.candles[up.candles.length - 1].close,
+            };
+          }
+        }
+        const yh = await fetchYahooHistory(cfg, '5m', '5d');
+        if (yh && yh.candles.length >= 10) {
+          return {
+            symbol: id,
+            displayName: cfg.displayName,
+            lotSize: cfg.lotSize,
+            source: 'yahoo_live',
+            candles: yh.candles.length,
+            lastTime: yh.candles[yh.candles.length - 1].time,
+            lastClose: yh.candles[yh.candles.length - 1].close,
+          };
+        }
+        return {
+          symbol: id,
+          displayName: cfg.displayName,
+          lotSize: cfg.lotSize,
+          source: 'unavailable',
+          candles: 0,
+          lastTime: null,
+          lastClose: null,
+        };
+      })
+    );
+    res.json({ feeds, checkedAt: new Date().toISOString() });
+  });
+
   app.get('/api/snipper/records', (_req: Request, res: Response) => {
     res.json({ records: snipperRecords });
+  });
+
+  app.get('/api/snipper/level-stats', async (req: Request, res: Response) => {
+    const rawSym = String(req.query.symbol ?? 'NIFTY50').toUpperCase();
+    const symbolId: SymbolId =
+      rawSym === 'BANKNIFTY' || rawSym === 'SENSEX' ? rawSym : 'NIFTY50';
+    const rawFormula = String(req.query.formula ?? DEFAULT_SNIPPER_FORMULA);
+    const activeFormula: SnipperFormulaId = isSnipperFormulaId(rawFormula)
+      ? rawFormula
+      : DEFAULT_SNIPPER_FORMULA;
+    const cfg = SYMBOLS[symbolId];
+
+    try {
+      let source = 'unavailable';
+      let rawCandles: Candle[] = [];
+      const token = process.env.UPSTOX_ACCESS_TOKEN?.trim();
+      const scale = symbolId === 'BANKNIFTY' ? 1400 : 2000;
+      if (token) {
+        const up = await fetchUpstoxSeries(cfg.upstoxInstrumentKey, '15m', '1mo', token, scale);
+        if (up && up.candles.length >= 25) {
+          rawCandles = up.candles;
+          source = 'upstox_live';
+        }
+      }
+      if (rawCandles.length < 25) {
+        const yh = await fetchYahooHistory(cfg, '15m', '1mo');
+        if (yh && yh.candles.length >= 25) {
+          rawCandles = yh.candles;
+          source = 'yahoo_live';
+        }
+      }
+
+      const bars = closedHlcBars(rawCandles);
+      const byDate = new Map<string, Candle[]>();
+      for (const bar of bars) {
+        const k = getIstDateKey(bar.time);
+        const arr = byDate.get(k) ?? [];
+        arr.push(bar);
+        byDate.set(k, arr);
+      }
+
+      const symRecords = snipperRecords
+        .filter((r) => r.symbol === symbolId)
+        .sort((a, b) => a.date.localeCompare(b.date));
+
+      let matched = 0;
+      let touchH2 = 0;
+      let touchH1 = 0;
+      let touchL2 = 0;
+      let touchL1 = 0;
+      let rejectH1 = 0;
+      let rejectL1 = 0;
+      let closeInsideOuter = 0;
+      let breakH2Count = 0;
+      let breakH2ToH1 = 0;
+      let breakL2Count = 0;
+      let breakL2ToL1 = 0;
+      const perDate: Record<
+        string,
+        {
+          dayHigh: number;
+          dayLow: number;
+          dayClose: number;
+          hitH2: boolean;
+          hitH1: boolean;
+          hitL2: boolean;
+          hitL1: boolean;
+        }
+      > = {};
+
+      for (const rec of symRecords) {
+        const dayBars = byDate.get(rec.date);
+        if (!dayBars || dayBars.length < 10) continue;
+        matched++;
+        const lv = deriveSnipperRecord(rec, SNIPPER_FACTOR, activeFormula);
+        const dayHigh = Math.max(...dayBars.map((b) => b.high));
+        const dayLow = Math.min(...dayBars.map((b) => b.low));
+        const dayClose = dayBars[dayBars.length - 1].close;
+        const hitH2 = dayHigh >= lv.high2;
+        const hitH1 = dayHigh >= lv.high1;
+        const hitL2 = dayLow <= lv.low2;
+        const hitL1 = dayLow <= lv.low1;
+
+        if (hitH2) touchH2++;
+        if (hitH1) {
+          touchH1++;
+          if (dayClose < lv.high1) rejectH1++;
+        }
+        if (hitL2) touchL2++;
+        if (hitL1) {
+          touchL1++;
+          if (dayClose > lv.low1) rejectL1++;
+        }
+        if (dayClose >= lv.low1 && dayClose <= lv.high1) closeInsideOuter++;
+
+        const brkH2 = dayBars.findIndex((b) => b.close > lv.high2);
+        if (brkH2 >= 0 && brkH2 < dayBars.length - 2) {
+          breakH2Count++;
+          if (dayBars.slice(brkH2 + 1).some((b) => b.high >= lv.high1)) breakH2ToH1++;
+        }
+        const brkL2 = dayBars.findIndex((b) => b.close < lv.low2);
+        if (brkL2 >= 0 && brkL2 < dayBars.length - 2) {
+          breakL2Count++;
+          if (dayBars.slice(brkL2 + 1).some((b) => b.low <= lv.low1)) breakL2ToL1++;
+        }
+
+        perDate[rec.date] = {
+          dayHigh: Number(dayHigh.toFixed(2)),
+          dayLow: Number(dayLow.toFixed(2)),
+          dayClose: Number(dayClose.toFixed(2)),
+          hitH2,
+          hitH1,
+          hitL2,
+          hitL1,
+        };
+      }
+
+      const matchedRecs = symRecords.filter((rec) => {
+        const dayBars = byDate.get(rec.date);
+        return Boolean(dayBars && dayBars.length >= 10);
+      });
+      const splitIdx = Math.floor((matchedRecs.length * 2) / 3);
+      const splitDate = matchedRecs[splitIdx]?.date ?? '2026-12-17';
+      const slipPts = symbolId === 'NIFTY50' ? 3 : symbolId === 'BANKNIFTY' ? 8 : symbolId === 'SENSEX' ? 10 : 3;
+      const pct = (n: number, d: number) => (d > 0 ? Number(((n / d) * 100).toFixed(0)) : 0);
+
+      const formulaOrder: SnipperFormulaId[] = ['classic_pivot', 'hybrid_2611', 'original_2611'];
+      const formulaComparison = formulaOrder.map((fid) => {
+        let trades = 0;
+        let wins = 0;
+        let totalR = 0;
+        let netR = 0;
+        let trainR = 0;
+        let holdoutR = 0;
+        let netPoints = 0;
+        let rrSum = 0;
+        let bothInner = 0;
+        let closeIn = 0;
+
+        for (const rec of matchedRecs) {
+          const dayBars = byDate.get(rec.date)!;
+          const lv = deriveSnipperRecord(rec, SNIPPER_FACTOR, fid);
+          const dayHigh = Math.max(...dayBars.map((b) => b.high));
+          const dayLow = Math.min(...dayBars.map((b) => b.low));
+          const dayClose = dayBars[dayBars.length - 1].close;
+          if (dayHigh >= lv.high2 && dayLow <= lv.low2) bothInner++;
+          if (dayClose >= lv.low1 && dayClose <= lv.high1) closeIn++;
+
+          let trade: { dir: 1 | -1; entry: number; stop: number; target: number; idx: number } | null = null;
+          for (let i = 0; i < dayBars.length - 1; i++) {
+            const b = dayBars[i];
+            if (b.close > lv.high2 && b.close < lv.high1) {
+              trade = { dir: 1, entry: b.close, stop: lv.center, target: lv.high1, idx: i };
+              break;
+            }
+            if (b.close < lv.low2 && b.close > lv.low1) {
+              trade = { dir: -1, entry: b.close, stop: lv.center, target: lv.low1, idx: i };
+              break;
+            }
+          }
+          if (!trade) continue;
+          const risk = Math.abs(trade.entry - trade.stop);
+          const reward = Math.abs(trade.target - trade.entry);
+          if (risk <= 1) continue;
+          rrSum += reward / risk;
+
+          let exit = dayClose;
+          for (let j = trade.idx + 1; j < dayBars.length; j++) {
+            const b = dayBars[j];
+            if (trade.dir === 1) {
+              if (b.low <= trade.stop) { exit = trade.stop; break; }
+              if (b.high >= trade.target) { exit = trade.target; break; }
+            } else {
+              if (b.high >= trade.stop) { exit = trade.stop; break; }
+              if (b.low <= trade.target) { exit = trade.target; break; }
+            }
+          }
+          const pts = trade.dir === 1 ? exit - trade.entry : trade.entry - exit;
+          const nPts = pts - slipPts;
+          const rMult = pts / risk;
+          const nR = nPts / risk;
+          trades++;
+          if (pts > 0) wins++;
+          totalR += rMult;
+          netR += nR;
+          netPoints += nPts;
+          if (rec.date < splitDate) trainR += rMult;
+          else holdoutR += rMult;
+        }
+
+        return {
+          formula: fid,
+          label: SNIPPER_FORMULAS[fid].shortLabel,
+          trades,
+          winRate: pct(wins, trades),
+          avgRR: trades > 0 ? Number((rrSum / trades).toFixed(2)) : 0,
+          totalR: Number(totalR.toFixed(1)),
+          netR: Number(netR.toFixed(1)),
+          trainR: Number(trainR.toFixed(1)),
+          holdoutR: Number(holdoutR.toFixed(1)),
+          netPoints: Number(netPoints.toFixed(0)),
+          bothInnerPct: pct(bothInner, matchedRecs.length),
+          closeInsidePct: pct(closeIn, matchedRecs.length),
+        };
+      });
+
+      const lastClose = bars.length > 0 ? bars[bars.length - 1].close : null;
+
+      res.json({
+        symbol: symbolId,
+        formula: activeFormula,
+        splitDate,
+        source,
+        matched,
+        lastClose,
+        stats: {
+          touchH2,
+          touchH2Pct: pct(touchH2, matched),
+          touchH1,
+          touchH1Pct: pct(touchH1, matched),
+          touchL2,
+          touchL2Pct: pct(touchL2, matched),
+          touchL1,
+          touchL1Pct: pct(touchL1, matched),
+          rejectH1,
+          rejectL1,
+          closeInsideOuter,
+          closeInsideOuterPct: pct(closeInsideOuter, matched),
+          breakH2Count,
+          breakH2ToH1,
+          breakH2ToH1Pct: pct(breakH2ToH1, breakH2Count),
+          breakL2Count,
+          breakL2ToL1,
+          breakL2ToL1Pct: pct(breakL2ToL1, breakL2Count),
+        },
+        formulaComparison,
+        perDate,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to compute level stats.' });
+    }
   });
 
   app.put('/api/snipper/records', (req: Request, res: Response) => {
@@ -808,13 +1190,18 @@ async function startServer() {
       { id: 'NIFTY50', label: 'NIFTY', yahoo: '^NSEI', upstox: 'NSE_INDEX|Nifty 50', fallback: 25280.4, switchable: true },
       { id: 'SENSEX', label: 'SENSEX', yahoo: '^BSESN', upstox: 'BSE_INDEX|SENSEX', fallback: 82179.2, switchable: true },
       { id: 'BANKNIFTY', label: 'BANKNIFTY', yahoo: '^NSEBANK', upstox: 'NSE_INDEX|Nifty Bank', fallback: 62977.1, switchable: true },
-      { id: 'FINNIFTY', label: 'FINNIFTY', yahoo: 'NIFTY_FIN_SERVICE.NS', upstox: 'NSE_INDEX|Nifty Fin Service', fallback: 28273.35, switchable: true },
+      { id: 'INDIAVIX', label: 'INDIA VIX', yahoo: '^INDIAVIX', upstox: 'NSE_INDEX|India VIX', fallback: 12.66, switchable: true },
+      { id: 'CRUDEOIL', label: 'CRUDE OIL', yahoo: 'CL=F', upstox: '', fallback: 80.93, switchable: true },
+      { id: 'GOLD', label: 'GOLD', yahoo: 'GC=F', upstox: '', fallback: 3646.7, switchable: true },
+      { id: 'USDINR', label: 'USD/INR', yahoo: 'INR=X', upstox: '', fallback: 92.93, switchable: true },
     ];
 
+    // Fetch Upstox quotes for NSE/BSE indices when connected, merge with live Yahoo for global commodities/FX
+    const upstoxMap = new Map<string, { price: number; change: number; changePct: number }>();
     const accessToken = process.env.UPSTOX_ACCESS_TOKEN?.trim();
     if (accessToken) {
-      const keysParam = tickerDefs.map((t) => t.upstox).join(',');
-      const url = `https://api.upstox.com/v2/market-quote/quotes?instrument_key=${encodeURIComponent(keysParam)}`;
+      const upKeys = tickerDefs.filter((t) => t.upstox).map((t) => t.upstox);
+      const url = `https://api.upstox.com/v2/market-quote/quotes?instrument_key=${encodeURIComponent(upKeys.join(','))}`;
       const json = (await fetchUpstoxJson(url, accessToken, 5000)) as {
         status?: string;
         data?: Record<
@@ -830,7 +1217,8 @@ async function startServer() {
 
       if (json?.status === 'success' && json.data) {
         const entries = Object.values(json.data);
-        const mapped = tickerDefs.map((item) => {
+        for (const item of tickerDefs) {
+          if (!item.upstox) continue;
           const hit = entries.find((e) => e.instrument_token === item.upstox);
           if (hit && typeof hit.last_price === 'number' && hit.last_price > 0) {
             const price = hit.last_price;
@@ -838,34 +1226,28 @@ async function startServer() {
             const change = typeof hit.net_change === 'number' ? hit.net_change : price - prevClose;
             const denom = price - change;
             const changePct = denom > 0 ? (change / denom) * 100 : 0;
-            return {
-              id: item.id,
-              label: item.label,
+            upstoxMap.set(item.id, {
               price: Number(price.toFixed(2)),
               change: Number(change.toFixed(2)),
               changePct: Number(changePct.toFixed(2)),
-              switchable: item.switchable,
-              live: true,
-            };
+            });
           }
-          return null;
-        });
-
-        if (mapped.every((x) => x !== null)) {
-          const payload = {
-            quotes: mapped,
-            source: 'upstox_live',
-            updatedAt: new Date().toISOString(),
-          };
-          quotesCache = { expiresAt: Date.now() + 8 * 1000, payload };
-          res.json(payload);
-          return;
         }
       }
     }
 
     const results = await Promise.all(
       tickerDefs.map(async (item) => {
+        const up = upstoxMap.get(item.id);
+        if (up) {
+          return {
+            id: item.id,
+            label: item.label,
+            ...up,
+            switchable: item.switchable,
+            live: true,
+          };
+        }
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 5000);
         try {
@@ -967,7 +1349,7 @@ async function startServer() {
     const scale = cfg.id === 'BANKNIFTY' ? 1400 : 2000;
 
     let payload: Record<string, unknown> | null = null;
-    if (accessToken) {
+    if (accessToken && cfg.upstoxInstrumentKey) {
       const upstoxResult = await fetchUpstoxSeries(
         cfg.upstoxInstrumentKey,
         rawInterval,
@@ -1067,7 +1449,10 @@ async function startServer() {
         NIFTY50: SYMBOLS.NIFTY50.upstoxInstrumentKey,
         SENSEX: SYMBOLS.SENSEX.upstoxInstrumentKey,
         BANKNIFTY: SYMBOLS.BANKNIFTY.upstoxInstrumentKey,
-        FINNIFTY: SYMBOLS.FINNIFTY.upstoxInstrumentKey,
+        INDIAVIX: SYMBOLS.INDIAVIX.upstoxInstrumentKey,
+        CRUDEOIL: SYMBOLS.CRUDEOIL.upstoxInstrumentKey,
+        GOLD: SYMBOLS.GOLD.upstoxInstrumentKey,
+        USDINR: SYMBOLS.USDINR.upstoxInstrumentKey,
       },
       endpoints: [
         {
@@ -1090,6 +1475,121 @@ async function startServer() {
         },
       ],
     });
+  });
+
+  // Live Upstox session verification (checks token validity, account mask, static IP, and margin)
+  let verifyCache: { expiresAt: number; payload: Record<string, unknown> } | null = null;
+  app.get('/api/upstox/verify', async (req: Request, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    const force = req.query.force === '1';
+    if (!force && verifyCache && verifyCache.expiresAt > Date.now()) {
+      res.json(verifyCache.payload);
+      return;
+    }
+    const token = process.env.UPSTOX_ACCESS_TOKEN?.trim();
+    const hasApiKey = Boolean(process.env.UPSTOX_API_KEY?.trim());
+    const hasApiSecret = Boolean(process.env.UPSTOX_API_SECRET?.trim());
+    const baseAppUrl = process.env.APP_URL?.replace(/\/$/, '') || 'http://localhost:3000';
+    const redirectUriHint = `${baseAppUrl}/api/upstox/callback`;
+
+    if (!token) {
+      const payload = {
+        state: 'disconnected',
+        connected: false,
+        hasApiKey,
+        hasApiSecret,
+        canConnect: hasApiKey && hasApiSecret,
+        redirectUriHint,
+        message: 'No active Upstox session. Click Connect Upstox to sign in.',
+      };
+      verifyCache = { expiresAt: Date.now() + 10_000, payload };
+      res.json(payload);
+      return;
+    }
+
+    try {
+      const profileResp = await fetch('https://api.upstox.com/v2/user/profile', {
+        signal: AbortSignal.timeout(5000),
+        headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+      });
+
+      if (profileResp.status === 401) {
+        const payload = {
+          state: 'expired',
+          connected: false,
+          hasApiKey,
+          hasApiSecret,
+          canConnect: hasApiKey && hasApiSecret,
+          redirectUriHint,
+          message: 'Daily session expired. Upstox tokens reset at 3:30 AM IST — reconnect to resume live data and orders.',
+        };
+        verifyCache = { expiresAt: Date.now() + 15_000, payload };
+        res.json(payload);
+        return;
+      }
+
+      if (!profileResp.ok) {
+        const payload = {
+          state: 'error',
+          connected: false,
+          hasApiKey,
+          hasApiSecret,
+          canConnect: hasApiKey && hasApiSecret,
+          redirectUriHint,
+          message: `Upstox returned HTTP ${profileResp.status}. Try again in a moment.`,
+        };
+        verifyCache = { expiresAt: Date.now() + 10_000, payload };
+        res.json(payload);
+        return;
+      }
+
+      const profileJson = (await profileResp.json()) as {
+        status?: string;
+        data?: { user_id?: string; user_name?: string; is_active?: boolean; exchanges?: string[]; products?: string[] };
+      };
+      const user = profileJson.data;
+      const [ipJson, fundsJson] = await Promise.all([
+        fetchUpstoxJson('https://api.upstox.com/v2/user/ip', token, 4500) as Promise<{
+          data?: { primary_ip?: string };
+        } | null>,
+        fetchUpstoxJson('https://api.upstox.com/v2/user/get-funds-and-margin?segment=SEC', token, 4500) as Promise<{
+          data?: { equity?: { available_margin?: number } };
+        } | null>,
+      ]);
+
+      const payload = {
+        state: 'connected',
+        connected: true,
+        hasApiKey,
+        hasApiSecret,
+        canConnect: hasApiKey && hasApiSecret,
+        accountMask: user?.user_id ? `•••${user.user_id.slice(-3)}` : '',
+        userName: user?.user_name ?? '',
+        hasStaticIp: Boolean(ipJson?.data?.primary_ip),
+        derivativesEnabled: Boolean(user?.exchanges?.includes('NFO') && user?.products?.includes('I')),
+        availableMargin:
+          typeof fundsJson?.data?.equity?.available_margin === 'number'
+            ? Number(fundsJson.data.equity.available_margin.toFixed(2))
+            : null,
+        redirectUriHint,
+        checkedAt: new Date().toISOString(),
+        message: 'Upstox connected and ready for live quotes and orders.',
+      };
+      verifyCache = { expiresAt: Date.now() + 20_000, payload };
+      res.json(payload);
+    } catch {
+      const payload = {
+        state: 'error',
+        connected: false,
+        hasApiKey,
+        hasApiSecret,
+        canConnect: hasApiKey && hasApiSecret,
+        redirectUriHint,
+        message: 'Could not reach Upstox API. Check network and retry.',
+      };
+      verifyCache = { expiresAt: Date.now() + 10_000, payload };
+      res.json(payload);
+    }
   });
 
   // Live Upstox Option Chain Proxy (normalized to OptionChainSnapshot, 4s cache)
@@ -1700,11 +2200,15 @@ async function startServer() {
   });
 
   app.get('/api/upstox/callback', async (req: Request, res: Response) => {
+    const failRedirect = (reason: string) => {
+      res.redirect(`/?upstox=error&reason=${encodeURIComponent(reason)}#snipper`);
+    };
+
     const state = String(req.query.state ?? '');
     const expires = loginStates.get(state);
     loginStates.delete(state);
     if (!expires || expires <= Date.now()) {
-      res.status(400).send('Login expired. Start Connect Upstox again in the app.');
+      failRedirect('Login link expired. Click Reconnect Upstox to try again.');
       return;
     }
     const code = String(req.query.code ?? '').trim();
@@ -1714,11 +2218,11 @@ async function startServer() {
     const redirectUri = process.env.UPSTOX_REDIRECT_URI?.trim() || `${baseAppUrl}/api/upstox/callback`;
 
     if (!code) {
-      res.status(400).send('Missing Upstox auth code.');
+      failRedirect('Upstox did not return an authorization code. Confirm the Redirect URI matches exactly.');
       return;
     }
     if (!apiKey || !apiSecret) {
-      res.status(400).send('UPSTOX_API_KEY/UPSTOX_API_SECRET not configured on server.');
+      failRedirect('Server is missing UPSTOX_API_KEY or UPSTOX_API_SECRET.');
       return;
     }
 
@@ -1738,17 +2242,24 @@ async function startServer() {
         },
         body: body.toString(),
       });
-      const tokenJson = (await tokenResp.json()) as { access_token?: string; message?: string };
+      const tokenJson = (await tokenResp.json()) as {
+        access_token?: string;
+        message?: string;
+        errors?: Array<{ message?: string }>;
+      };
       if (!tokenResp.ok || !tokenJson.access_token) {
-        res.status(tokenResp.status).send(`Upstox token exchange failed: ${tokenJson.message ?? 'unknown error'}`);
+        const msg =
+          tokenJson.errors?.[0]?.message ??
+          tokenJson.message ??
+          `Upstox token exchange failed (HTTP ${tokenResp.status}). Verify Redirect URI in Upstox Developer Portal.`;
+        failRedirect(msg);
         return;
       }
 
       try {
         persistUpstoxAccessToken(tokenJson.access_token);
       } catch {
-        res.status(500).send('Upstox login succeeded, but the token could not be saved. Check .env file permissions.');
-        return;
+        // Still keep token active in memory if filesystem is read-only.
       }
       process.env.UPSTOX_ACCESS_TOKEN = tokenJson.access_token;
       // Clear caches so live data is fetched immediately
@@ -1756,10 +2267,11 @@ async function startServer() {
       optionChainCache.clear();
       contractCandleCache.clear();
       contractMetaCache.clear();
+      verifyCache = null;
 
-      res.redirect('/?upstox=connected');
+      res.redirect('/?upstox=connected#snipper');
     } catch (err) {
-      res.status(500).send(`Upstox callback error: ${err instanceof Error ? err.message : 'unknown'}`);
+      failRedirect(err instanceof Error ? err.message : 'Upstox callback error.');
     }
   });
 

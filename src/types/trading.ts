@@ -1,4 +1,12 @@
-export type SymbolId = 'NIFTY50' | 'SENSEX' | 'BANKNIFTY' | 'FINNIFTY';
+export type SymbolId =
+  | 'NIFTY50'
+  | 'SENSEX'
+  | 'BANKNIFTY'
+  | 'INDIAVIX'
+  | 'CRUDEOIL'
+  | 'GOLD'
+  | 'USDINR';
+export type OptionSymbolId = 'NIFTY50' | 'SENSEX' | 'BANKNIFTY';
 export type TimeframeId = '5m' | '15m' | '1h' | '1d';
 export type RangeId = '5d' | '1mo' | '3mo' | '6mo' | '1y';
 
@@ -395,6 +403,8 @@ export interface SymbolMeta {
   displayName: string;
   shortName: string;
   exchange: string;
+  category: 'index' | 'volatility' | 'commodity' | 'forex';
+  hasOptions: boolean;
   tradingViewSymbol: string;
   upstoxInstrumentKey: string;
   lotSize: number;
@@ -404,12 +414,25 @@ export interface SymbolMeta {
   volatilityDaily: number;
 }
 
+export const OPTION_SYMBOL_IDS: OptionSymbolId[] = ['NIFTY50', 'SENSEX', 'BANKNIFTY'];
+export const ALL_SYMBOL_IDS: SymbolId[] = [
+  'NIFTY50',
+  'SENSEX',
+  'BANKNIFTY',
+  'INDIAVIX',
+  'CRUDEOIL',
+  'GOLD',
+  'USDINR',
+];
+
 export const SYMBOL_CATALOG: Record<SymbolId, SymbolMeta> = {
   NIFTY50: {
     id: 'NIFTY50',
     displayName: 'NIFTY 50',
     shortName: 'NIFTY',
     exchange: 'NSE',
+    category: 'index',
+    hasOptions: true,
     tradingViewSymbol: 'NSE:NIFTY',
     upstoxInstrumentKey: 'NSE_INDEX|Nifty 50',
     lotSize: 65,
@@ -423,6 +446,8 @@ export const SYMBOL_CATALOG: Record<SymbolId, SymbolMeta> = {
     displayName: 'BSE SENSEX',
     shortName: 'SENSEX',
     exchange: 'BSE',
+    category: 'index',
+    hasOptions: true,
     tradingViewSymbol: 'BSE:SENSEX',
     upstoxInstrumentKey: 'BSE_INDEX|SENSEX',
     lotSize: 20,
@@ -436,26 +461,75 @@ export const SYMBOL_CATALOG: Record<SymbolId, SymbolMeta> = {
     displayName: 'NIFTY Bank',
     shortName: 'BANKNIFTY',
     exchange: 'NSE',
+    category: 'index',
+    hasOptions: true,
     tradingViewSymbol: 'NSE:BANKNIFTY',
     upstoxInstrumentKey: 'NSE_INDEX|Nifty Bank',
     lotSize: 30,
     tickSize: 0.05,
     strikeStep: 100,
-    basePrice: 52180,
+    basePrice: 62977,
     volatilityDaily: 0.011,
   },
-  FINNIFTY: {
-    id: 'FINNIFTY',
-    displayName: 'NIFTY Financial Services',
-    shortName: 'FINNIFTY',
+  INDIAVIX: {
+    id: 'INDIAVIX',
+    displayName: 'India VIX',
+    shortName: 'INDIA VIX',
     exchange: 'NSE',
-    tradingViewSymbol: 'NSE:CNXFINANCE',
-    upstoxInstrumentKey: 'NSE_INDEX|Nifty Fin Service',
-    lotSize: 65,
-    tickSize: 0.05,
-    strikeStep: 50,
-    basePrice: 23740,
-    volatilityDaily: 0.0095,
+    category: 'volatility',
+    hasOptions: false,
+    tradingViewSymbol: 'NSE:INDIAVIX',
+    upstoxInstrumentKey: 'NSE_INDEX|India VIX',
+    lotSize: 1,
+    tickSize: 0.01,
+    strikeStep: 1,
+    basePrice: 12.66,
+    volatilityDaily: 0.04,
+  },
+  CRUDEOIL: {
+    id: 'CRUDEOIL',
+    displayName: 'Crude Oil (WTI)',
+    shortName: 'CRUDE OIL',
+    exchange: 'NYMEX',
+    category: 'commodity',
+    hasOptions: false,
+    tradingViewSymbol: 'TVC:USOIL',
+    upstoxInstrumentKey: '',
+    lotSize: 100,
+    tickSize: 0.01,
+    strikeStep: 1,
+    basePrice: 80.93,
+    volatilityDaily: 0.022,
+  },
+  GOLD: {
+    id: 'GOLD',
+    displayName: 'Gold Futures',
+    shortName: 'GOLD',
+    exchange: 'COMEX',
+    category: 'commodity',
+    hasOptions: false,
+    tradingViewSymbol: 'TVC:GOLD',
+    upstoxInstrumentKey: '',
+    lotSize: 100,
+    tickSize: 0.1,
+    strikeStep: 10,
+    basePrice: 3646.7,
+    volatilityDaily: 0.012,
+  },
+  USDINR: {
+    id: 'USDINR',
+    displayName: 'USD / INR',
+    shortName: 'USD/INR',
+    exchange: 'FX',
+    category: 'forex',
+    hasOptions: false,
+    tradingViewSymbol: 'FX_IDC:USDINR',
+    upstoxInstrumentKey: '',
+    lotSize: 1000,
+    tickSize: 0.0025,
+    strikeStep: 0.25,
+    basePrice: 92.93,
+    volatilityDaily: 0.0035,
   },
 };
 
@@ -531,11 +605,11 @@ export const DEFAULT_STRATEGY_PARAMS: StrategyParameters = {
   sniperRequireEmaFilter: true,
   orbMinutes: 30,
   orbVolumeMultiplier: 1.1,
-  capital: 500000,
+  capital: 100000,
   riskPerTradePct: 1.0,
   sizingMode: 'fixed_lot',
-  lots: 2,
+  lots: 1,
   brokeragePerTrade: 60,
   slippagePoints: 1.0,
-  breakevenAtOneR: false,
+  breakevenAtOneR: true,
 };

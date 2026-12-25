@@ -372,7 +372,8 @@ function detectOrderBlockSignals(
   orderBlocks: OrderBlock[],
   atr14: Array<number | null>,
   ema20: Array<number | null>,
-  ema50: Array<number | null>
+  ema50: Array<number | null>,
+  timeframe: TimeframeId
 ): StrategySignal[] {
   const signals: StrategySignal[] = [];
 
@@ -380,15 +381,22 @@ function detectOrderBlockSignals(
     if (!ob.mitigated || ob.mitigatedIndex === undefined) continue;
     const idx = ob.mitigatedIndex;
     const bar = candles[idx];
+    if (timeframe !== '1d' && getIstMinutesFromOpen(bar.time) > 330) continue;
+
     const atr = atr14[idx] ?? 25;
     const pad = atr * 0.45;
     const e20 = ema20[idx];
     const e50 = ema50[idx];
+    const barRange = Math.max(bar.high - bar.low, 0.01);
+    const lowerWick = Math.min(bar.open, bar.close) - bar.low;
+    const upperWick = bar.high - Math.max(bar.open, bar.close);
 
     if (ob.type === 'bullish') {
       // Trend filter: only accept bullish demand OB retests when trend is not strongly bearish
       if (e20 !== null && e50 !== null && e20 < e50 * 0.998) continue;
       if (bar.close < ob.low - pad * 0.5) continue;
+      // Require rejection confirmation — do not buy directly into a falling-knife red candle
+      if (bar.close <= bar.open && lowerWick / barRange < 0.45) continue;
       const entry = bar.close;
       const sl = Math.min(ob.low, bar.low) - pad;
       const quality =
@@ -407,12 +415,14 @@ function detectOrderBlockSignals(
         sl,
         2.2,
         quality,
-        `Trend-aligned demand block (${ob.low.toFixed(0)}–${ob.high.toFixed(0)}) retest`
+        `Trend-aligned demand block (${ob.low.toFixed(0)}–${ob.high.toFixed(0)}) rejection retest`
       );
       if (sig) signals.push(sig);
     } else {
       if (e20 !== null && e50 !== null && e20 > e50 * 1.002) continue;
       if (bar.close > ob.high + pad * 0.5) continue;
+      // Require rejection confirmation — do not short directly into a surging green candle
+      if (bar.close >= bar.open && upperWick / barRange < 0.45) continue;
       const entry = bar.close;
       const sl = Math.max(ob.high, bar.high) + pad;
       const quality =
@@ -431,7 +441,7 @@ function detectOrderBlockSignals(
         sl,
         2.2,
         quality,
-        `Trend-aligned supply block (${ob.low.toFixed(0)}–${ob.high.toFixed(0)}) retest`
+        `Trend-aligned supply block (${ob.low.toFixed(0)}–${ob.high.toFixed(0)}) rejection retest`
       );
       if (sig) signals.push(sig);
     }
@@ -710,7 +720,7 @@ export function runStrategyAnalysis(
   const orderBlocks = detectOrderBlocks(candles, atr14, volSma, params);
 
   const orbSignals = detectVwapOrbSignals(candles, vwap, atr14, volSma, params, timeframe);
-  const obSignals = detectOrderBlockSignals(candles, orderBlocks, atr14, ema20, ema50);
+  const obSignals = detectOrderBlockSignals(candles, orderBlocks, atr14, ema20, ema50, timeframe);
   const sniperSignals = detectSniperSignals(candles, atr14, ema20, ema50, params);
 
   const signals = [...orbSignals, ...obSignals, ...sniperSignals].sort(

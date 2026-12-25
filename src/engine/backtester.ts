@@ -9,6 +9,21 @@ import type {
   TradeRecord,
 } from '../types/trading';
 import { STRATEGY_META } from '../types/trading';
+import { getIstDateKey, getIstMinutesFromOpen } from './indicators';
+
+const INTRADAY_SQUAREOFF_MINUTES = 360; // 15:15 IST (matches Algo Desk autoSquareOffMinutes)
+
+function detectIsIntraday(candles: Candle[]): boolean {
+  if (candles.length < 3) return false;
+  const diffs: number[] = [];
+  for (let i = 1; i < Math.min(candles.length, 15); i++) {
+    const d = candles[i].time - candles[i - 1].time;
+    if (d > 0) diffs.push(d);
+  }
+  if (diffs.length === 0) return false;
+  diffs.sort((a, b) => a - b);
+  return diffs[Math.floor(diffs.length / 2)] < 43200; // < 12h median spacing
+}
 
 /**
  * Strict bar-by-bar backtest engine with conservative SL-first tie-breaking
@@ -34,6 +49,7 @@ export function runBacktest(
   let maxDrawdownRs = 0;
   let maxDrawdownPct = 0;
   let lastExitBar = -1;
+  const isIntraday = detectIsIntraday(candles);
 
   if (candles.length > 0) {
     equityCurve.push({ time: candles[0].time, equity, drawdownPct: 0 });
@@ -72,8 +88,18 @@ export function runBacktest(
     const oneRPrice =
       sig.direction === 'long' ? entryPrice + initialRiskPts : entryPrice - initialRiskPts;
 
+    const entryDay = isIntraday ? getIstDateKey(sig.time) : '';
+
     for (let j = sig.barIndex + 1; j < candles.length; j++) {
       const bar = candles[j];
+
+      if (isIntraday && getIstDateKey(bar.time) !== entryDay) {
+        // Close at the final bar of the entry session so intraday strategies never hold overnight
+        exitIndex = j - 1;
+        exitPrice = candles[exitIndex].close;
+        exitReason = 'eod_close';
+        break;
+      }
 
       if (sig.direction === 'long') {
         // Conservative ordering: verify SL hit before TP inside same bar
@@ -110,6 +136,13 @@ export function runBacktest(
           activeSl = entryPrice - slip * 0.5;
           breakevenArmed = true;
         }
+      }
+
+      if (isIntraday && getIstMinutesFromOpen(bar.time) >= INTRADAY_SQUAREOFF_MINUTES) {
+        exitIndex = j;
+        exitPrice = bar.close;
+        exitReason = 'eod_close';
+        break;
       }
     }
 
@@ -307,6 +340,8 @@ function runBacktestSolo(
   let count = 0;
   let netTotal = 0;
 
+  const isIntraday = detectIsIntraday(candles);
+
   for (const sig of signals) {
     if (sig.barIndex <= lastExit || sig.barIndex >= candles.length - 1) continue;
     const slip = params.slippagePoints;
@@ -324,9 +359,15 @@ function runBacktestSolo(
     let exitPrice = candles[exitIdx].close;
     let armed = false;
     const oneR = sig.direction === 'long' ? entry + riskPts : entry - riskPts;
+    const entryDay = isIntraday ? getIstDateKey(sig.time) : '';
 
     for (let j = sig.barIndex + 1; j < candles.length; j++) {
       const bar = candles[j];
+      if (isIntraday && getIstDateKey(bar.time) !== entryDay) {
+        exitIdx = j - 1;
+        exitPrice = candles[exitIdx].close;
+        break;
+      }
       if (sig.direction === 'long') {
         if (bar.low <= activeSl) {
           exitIdx = j;
@@ -357,6 +398,11 @@ function runBacktestSolo(
           activeSl = entry - slip * 0.5;
           armed = true;
         }
+      }
+      if (isIntraday && getIstMinutesFromOpen(bar.time) >= INTRADAY_SQUAREOFF_MINUTES) {
+        exitIdx = j;
+        exitPrice = bar.close;
+        break;
       }
     }
 

@@ -131,7 +131,7 @@ export function buildOptionChain(
   const timeYears = Math.max(expiry.daysToExpiry, 1) / 365;
   const prevTimeYears = Math.max(expiry.daysToExpiry + 1, 2) / 365;
   const refSpot = prevSpotPrice && prevSpotPrice > 0 ? prevSpotPrice : spotPrice * 1.005;
-  const baseIv = symbol === 'BANKNIFTY' ? 0.155 : symbol === 'FINNIFTY' ? 0.145 : 0.132;
+  const baseIv = symbol === 'BANKNIFTY' ? 0.155 : symbol === 'SENSEX' ? 0.138 : 0.132;
 
   const rows: OptionStrikeRow[] = [];
   let totalCallOi = 0;

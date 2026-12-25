@@ -55,30 +55,127 @@ export const SNIPPER_SEED: SnipperRecord[] = [
   { id: 'NIFTY50:2026-12-22', symbol: 'NIFTY50', date: '2026-12-22', high: 25769, low: 25532, close: 25562, fundFlow: 25500, ceStrike: 25600, peStrike: 25400, ce: 65, pe: 19 },
   { id: 'NIFTY50:2026-12-23', symbol: 'NIFTY50', date: '2026-12-23', high: 25609, low: 25247, close: 25465, fundFlow: 25500, ceStrike: 25600, peStrike: 25400, ce: 103, pe: 108 },
   { id: 'NIFTY50:2026-12-24', symbol: 'NIFTY50', date: '2026-12-24', high: 25526, low: 25312, close: 25526, fundFlow: 25500, ceStrike: 25600, peStrike: 25400, ce: 87, pe: 89 },
-  { id: 'NIFTY50:2026-12-28', symbol: 'NIFTY50', date: '2026-12-28', inputDate: '2026-12-24', high: 25496.25, low: 25253, close: 25280.4, fundFlow: 25300, ceStrike: 25350, peStrike: 25250, ce: 90.5, pe: 85.95 },
+  { id: 'NIFTY50:2026-12-28', symbol: 'NIFTY50', date: '2026-12-28', inputDate: '2026-12-24', high: 25496.25, low: 25253, close: 25280.4, fundFlow: 25300, ceStrike: 25400, peStrike: 25200, ce: 56.4, pe: 72.55 },
   // User-provided SENSEX inputs from 24 Dec, assigned to the next trading session.
   { id: 'SENSEX:2026-12-28', symbol: 'SENSEX', date: '2026-12-28', inputDate: '2026-12-24', high: 82998.66, low: 82102.55, close: 82179.20, fundFlow: 82200, ceStrike: 82300, peStrike: 82100, ce: 465, pe: 483.05 },
   { id: 'BANKNIFTY:2026-12-28', symbol: 'BANKNIFTY', date: '2026-12-28', inputDate: '2026-12-24', high: 63235.45, low: 62666.00, close: 62977.10, fundFlow: 63000, ceStrike: 63100, peStrike: 62900, ce: 280.05, pe: 290.25 },
 ];
 
-export function deriveSnipperRecord(r: SnipperRecord, factor = SNIPPER_FACTOR) {
+export const SNIPPER_FORMULA_STORAGE_KEY = 'niftydesk.snipper.formula.v1';
+export const SNIPPER_FORMULA_EVENT = 'niftydesk.snipper.formula-updated';
+
+export type SnipperFormulaId = 'classic_pivot' | 'hybrid_2611' | 'original_2611';
+export const DEFAULT_SNIPPER_FORMULA: SnipperFormulaId = 'classic_pivot';
+
+export const SNIPPER_FORMULAS: Record<
+  SnipperFormulaId,
+  { id: SnipperFormulaId; label: string; shortLabel: string; formulaText: string; centerLabel: string }
+> = {
+  classic_pivot: {
+    id: 'classic_pivot',
+    label: 'Classic Pivot (R1/R2 · S1/S2)',
+    shortLabel: 'Classic Pivot',
+    formulaText: 'P = (H+L+C)/3 · H2 = 2P−L · H1 = P+(H−L) · L2 = 2P−H · L1 = P−(H−L)',
+    centerLabel: 'Pivot',
+  },
+  hybrid_2611: {
+    id: 'hybrid_2611',
+    label: 'Hybrid 26.11% (Range + SNIPPER)',
+    shortLabel: 'Hybrid 26.11%',
+    formulaText: 'Outer = (Range+SNIPPER)×26.11% · Inner H2/L2 = Outer÷2 around Fundflow',
+    centerLabel: 'FF',
+  },
+  original_2611: {
+    id: 'original_2611',
+    label: 'Original 26.11% Sheet',
+    shortLabel: 'Original 26.11%',
+    formulaText: 'H2/L2 = FF ± (SNIPPER×26.11%) · H1/L1 = FF ± (SNIPPER + Range×13.055%)',
+    centerLabel: 'FF',
+  },
+};
+
+export function isSnipperFormulaId(value: unknown): value is SnipperFormulaId {
+  return value === 'classic_pivot' || value === 'hybrid_2611' || value === 'original_2611';
+}
+
+export function readSnipperFormula(): SnipperFormulaId {
+  if (typeof window === 'undefined') return DEFAULT_SNIPPER_FORMULA;
+  try {
+    const raw = window.localStorage.getItem(SNIPPER_FORMULA_STORAGE_KEY);
+    return isSnipperFormulaId(raw) ? raw : DEFAULT_SNIPPER_FORMULA;
+  } catch {
+    return DEFAULT_SNIPPER_FORMULA;
+  }
+}
+
+export function saveSnipperFormula(formula: SnipperFormulaId) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SNIPPER_FORMULA_STORAGE_KEY, formula);
+  } catch {
+    // ignore quota errors
+  }
+  window.dispatchEvent(new CustomEvent(SNIPPER_FORMULA_EVENT, { detail: formula }));
+}
+
+export function deriveSnipperRecord(
+  r: SnipperRecord,
+  factor = SNIPPER_FACTOR,
+  formula: SnipperFormulaId = DEFAULT_SNIPPER_FORMULA
+) {
   const diff = r.high - r.low;
   const sniper = (r.ce + r.pe) / 2;
   const rangeFactor = (diff * factor) / 100;
-  const sniperFactor = (sniper * factor) / 100;
-  // Keep the outer band symmetric. The worksheet's old L1 included a range
-  // adjustment while H1 did not, which made equal moves produce unequal bands.
-  const outerFactor = sniper + rangeFactor / 2;
-  const high1 = r.fundFlow + outerFactor;
-  const low1 = r.fundFlow - outerFactor;
-  const high2 = r.fundFlow + sniperFactor;
-  const low2 = r.fundFlow - sniperFactor;
+  let sniperFactor = (sniper * factor) / 100;
+  let outerFactor = sniper + rangeFactor / 2;
+  let center = r.fundFlow;
+  let high1 = r.fundFlow + outerFactor;
+  let low1 = r.fundFlow - outerFactor;
+  let high2 = r.fundFlow + sniperFactor;
+  let low2 = r.fundFlow - sniperFactor;
+
+  if (formula === 'classic_pivot') {
+    center = (r.high + r.low + r.close) / 3;
+    high2 = 2 * center - r.low;
+    high1 = center + diff;
+    low2 = 2 * center - r.high;
+    low1 = center - diff;
+    outerFactor = diff;
+  } else if (formula === 'hybrid_2611') {
+    center = r.fundFlow;
+    outerFactor = ((diff + sniper) * factor) / 100;
+    sniperFactor = outerFactor * 0.5;
+    high2 = center + sniperFactor;
+    low2 = center - sniperFactor;
+    high1 = center + outerFactor;
+    low1 = center - outerFactor;
+  }
+
   const belowCE = r.ce < sniper;
   const belowPE = r.pe < sniper;
   const potential: SnipperSide = belowCE !== belowPE ? (belowCE ? 'PE' : 'CE') : null;
   const premiumImbalance = (r.ce + r.pe) > 0 ? Math.abs(r.ce - r.pe) / (r.ce + r.pe) : 0;
   const premiumEdge = Math.abs(r.ce - r.pe);
-  return { diff, sniper, rangeFactor, sniperFactor, outerFactor, premiumImbalance, premiumEdge, high1, low1, high2, low2, potential, belowCE, belowPE };
+  const centerLabel = SNIPPER_FORMULAS[formula].centerLabel;
+  return {
+    diff,
+    sniper,
+    rangeFactor,
+    sniperFactor,
+    outerFactor,
+    premiumImbalance,
+    premiumEdge,
+    center,
+    centerLabel,
+    formula,
+    high1,
+    low1,
+    high2,
+    low2,
+    potential,
+    belowCE,
+    belowPE,
+  };
 }
 
 export interface SnipperLevelBacktest {

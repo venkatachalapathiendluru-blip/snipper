@@ -278,6 +278,15 @@ export function mountPairTrading(app: Express, indices: Record<SymbolId, Index>,
       }));
     });
   }
-  return (symbol: SymbolId) => armed?.plan.symbol === symbol;
+  return Object.assign(
+    (symbol: SymbolId) => armed?.plan.symbol === symbol,
+    {
+      getArmedSymbol: (): SymbolId | null => armed?.plan.symbol ?? null,
+      stop: () => {
+        stopVersion++;
+        armed = undefined;
+      },
+    }
+  );
 }
 

@@ -260,3 +260,153 @@ export function computeLastNDaysLevels(
     };
   });
 }
+
+export interface RangeVolumeProfileResult {
+  bins: Array<{
+    priceLow: number;
+    priceHigh: number;
+    priceMid: number;
+    volume: number;
+    buyVolume: number;
+    sellVolume: number;
+    isPoc: boolean;
+    isValueArea: boolean;
+  }>;
+  poc: number;
+  vah: number;
+  val: number;
+  maxBinVolume: number;
+  totalVolume: number;
+  startIndex: number;
+  endIndex: number;
+  priceMin: number;
+  priceMax: number;
+}
+
+/**
+ * Fixed Range Volume Profile (FRVP) across any slice of candles [startIdx..endIdx].
+ * Splits bar volume into estimated buy/sell pressure using close position inside bar range,
+ * then finds POC and expands outward symmetrically to capture Value Area (default 70%).
+ */
+export function computeRangeVolumeProfile(
+  candles: Candle[],
+  startIdx: number,
+  endIdx: number,
+  numBins = 32,
+  valueAreaPct = 70
+): RangeVolumeProfileResult | null {
+  if (candles.length === 0) return null;
+  const from = Math.max(0, Math.min(candles.length - 1, Math.min(startIdx, endIdx)));
+  const to = Math.max(from, Math.min(candles.length - 1, Math.max(startIdx, endIdx)));
+  const slice = candles.slice(from, to + 1);
+  if (slice.length === 0) return null;
+
+  let priceMin = Infinity;
+  let priceMax = -Infinity;
+  for (const c of slice) {
+    if (c.low < priceMin) priceMin = c.low;
+    if (c.high > priceMax) priceMax = c.high;
+  }
+  if (!Number.isFinite(priceMin) || !Number.isFinite(priceMax) || priceMax <= priceMin) return null;
+
+  const binCount = Math.max(10, Math.min(64, numBins));
+  const step = (priceMax - priceMin) / binCount;
+  const bins = Array.from({ length: binCount }, (_, idx) => ({
+    priceLow: priceMin + idx * step,
+    priceHigh: priceMin + (idx + 1) * step,
+    priceMid: priceMin + (idx + 0.5) * step,
+    volume: 0,
+    buyVolume: 0,
+    sellVolume: 0,
+    isPoc: false,
+    isValueArea: false,
+  }));
+
+  let totalVolume = 0;
+  for (const c of slice) {
+    const vol = Math.max(c.volume || 1, 1);
+    const barRange = Math.max(0.01, c.high - c.low);
+    const buyRatio = Math.max(0, Math.min(1, (c.close - c.low) / barRange));
+    const sellRatio = 1 - buyRatio;
+    const lowBin = Math.max(0, Math.min(binCount - 1, Math.floor((c.low - priceMin) / step)));
+    const highBin = Math.max(lowBin, Math.min(binCount - 1, Math.floor((c.high - priceMin) / step)));
+    const span = highBin - lowBin + 1;
+    const share = vol / span;
+    for (let b = lowBin; b <= highBin; b++) {
+      bins[b].volume += share;
+      bins[b].buyVolume += share * buyRatio;
+      bins[b].sellVolume += share * sellRatio;
+    }
+    totalVolume += vol;
+  }
+
+  let pocIdx = 0;
+  let maxBinVolume = 0;
+  for (let i = 0; i < bins.length; i++) {
+    if (bins[i].volume > maxBinVolume) {
+      maxBinVolume = bins[i].volume;
+      pocIdx = i;
+    }
+  }
+  bins[pocIdx].isPoc = true;
+  bins[pocIdx].isValueArea = true;
+
+  const targetVol = totalVolume * (valueAreaPct / 100);
+  let accVol = bins[pocIdx].volume;
+  let lo = pocIdx;
+  let hi = pocIdx;
+  while (accVol < targetVol && (lo > 0 || hi < bins.length - 1)) {
+    const downVol = lo > 0 ? bins[lo - 1].volume : -1;
+    const upVol = hi < bins.length - 1 ? bins[hi + 1].volume : -1;
+    if (upVol >= downVol && hi < bins.length - 1) {
+      hi++;
+      bins[hi].isValueArea = true;
+      accVol += bins[hi].volume;
+    } else if (lo > 0) {
+      lo--;
+      bins[lo].isValueArea = true;
+      accVol += bins[lo].volume;
+    } else {
+      break;
+    }
+  }
+
+  return {
+    bins,
+    poc: Number(bins[pocIdx].priceMid.toFixed(2)),
+    vah: Number(bins[hi].priceHigh.toFixed(2)),
+    val: Number(bins[lo].priceLow.toFixed(2)),
+    maxBinVolume,
+    totalVolume,
+    startIndex: from,
+    endIndex: to,
+    priceMin,
+    priceMax,
+  };
+}
+
+/** Smooth EMA signal line over a nullable RSI series. */
+export function computeRSISignal(rsiValues: Array<number | null>, period = 9): Array<number | null> {
+  const result: Array<number | null> = new Array(rsiValues.length).fill(null);
+  const k = 2 / (period + 1);
+  let seedSum = 0;
+  let seedCount = 0;
+  let ema: number | null = null;
+  for (let i = 0; i < rsiValues.length; i++) {
+    const v = rsiValues[i];
+    if (v === null) continue;
+    if (ema === null) {
+      seedSum += v;
+      seedCount++;
+      if (seedCount === period) {
+        ema = seedSum / period;
+        result[i] = Number(ema.toFixed(2));
+      }
+    } else {
+      ema = v * k + ema * (1 - k);
+      result[i] = Number(ema.toFixed(2));
+    }
+  }
+  return result;
+}
+

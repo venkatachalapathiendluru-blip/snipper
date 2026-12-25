@@ -1,0 +1,58 @@
+{
+  "config": {
+    "mode": "paper",
+    "armed": false,
+    "symbols": [
+      "NIFTY50",
+      "BANKNIFTY"
+    ],
+    "strategies": [
+      "vwap_orb",
+      "sniper"
+    ],
+    "timeframe": "5m",
+    "lots": 1,
+    "maxTradesPerDay": 4,
+    "maxDailyLossRs": 5000,
+    "maxPremiumPerTradeRs": 25000,
+    "breakevenAtOneR": true,
+    "entryStartMinutes": 5,
+    "entryCutoffMinutes": 345,
+    "autoSquareOffMinutes": 360,
+    "brokeragePerTrade": 60,
+    "slippagePoints": 1,
+    "strategyParams": {
+      "orbMinutes": 30,
+      "orbVolumeMultiplier": 1.1,
+      "obDisplacementAtr": 1.25,
+      "sniperSwingLength": 8,
+      "sniperTargetRR": 2,
+      "sniperRequireEmaFilter": true
+    }
+  },
+  "positions": [],
+  "logs": [
+    {
+      "id": "7588fef3-1d96-41db-a51a-7a5dd1a1f47d",
+      "time": 1798208871,
+      "level": "risk",
+      "message": "KILL SWITCH · All automated entries stopped across Algo Desk and 5m Pair Watch. Existing broker positions remain in Upstox."
+    },
+    {
+      "id": "8d3f527a-3f6d-4d1a-af19-ac0d7987930e",
+      "time": 1798208871,
+      "level": "info",
+      "message": "Manual scan completed: Market closed · Scanned latest real candles across 2 indices (8 recent signals ready to review)."
+    },
+    {
+      "id": "92ce1e93-8154-4481-ba29-06b3c9490469",
+      "time": 1798208855,
+      "level": "info",
+      "message": "Algo engine initialized in Paper Mode (safe dry-run). Run a scan or deploy a strategy from Backtest."
+    }
+  ],
+  "processedSignalIds": [],
+  "riskHaltedDate": null,
+  "lastScanAt": 1798208871,
+  "lastScanNote": "Market closed · Scanned latest real candles across 2 indices (8 recent signals ready to review)."
+}

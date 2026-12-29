@@ -305,6 +305,17 @@ export interface CandlePatternHit {
   description: string;
 }
 
+export interface CandleTrapHit {
+  id: string;
+  barIndex: number;
+  time: number;
+  type: 'bull_trap' | 'bear_trap';
+  shortTag: 'B-TRAP' | 'S-TRAP';
+  level: number;
+  price: number;
+  description: string;
+}
+
 export interface ActionableOptionSignal {
   id: string;
   time: number;
@@ -345,7 +356,7 @@ export interface OrderTicketDraft {
   signalReason?: string;
 }
 
-export type DrawingTool = 'cursor' | 'trendline' | 'hline' | 'rect' | 'measure';
+export type DrawingTool = 'cursor' | 'trendline' | 'hline' | 'rect' | 'measure' | 'curve' | 'text' | 'frvp';
 
 export interface ManualDrawingPoint {
   time: number;
@@ -357,6 +368,10 @@ export interface ManualDrawing {
   tool: Exclude<DrawingTool, 'cursor'>;
   p1: ManualDrawingPoint;
   p2?: ManualDrawingPoint;
+  /** Ordered control points for multipoint smooth curve drawings. */
+  points?: ManualDrawingPoint[];
+  /** Optional text label rendered on any drawing (or primary content for 'text' tool). */
+  text?: string;
   color: string;
 }
 

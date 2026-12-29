@@ -220,7 +220,8 @@ export function DataUpstoxView({
           {verify?.hasApiKey && (
             <a
               href="/api/upstox/connect"
-              target="_top"
+              target="_blank"
+              rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#5367F5] hover:bg-[#4458E0] rounded-lg transition-colors whitespace-nowrap"
             >
               <Link2 className="w-3.5 h-3.5" />

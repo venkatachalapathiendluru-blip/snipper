@@ -93,6 +93,26 @@ export const SIGNAL_GUIDE_ITEMS: SignalGuideItem[] = [
     actionEn: 'Indecision candle — wait for the next strong green or red confirmation candle.',
     actionTe: 'ఇది కన్ఫ్యూజన్ క్యాండిల్. తర్వాతి బలమైన క్యాండిల్ వచ్చే వరకు ఆగండి.',
   },
+  {
+    tag: 'B-TRAP',
+    title: 'Bull Trap (Fake Breakout)',
+    bias: 'PE',
+    category: 'candle',
+    meaningEn: 'Wick spiked above recent swing high to trap Call buyers, then closed back below with rejection.',
+    meaningTe: 'ధర రెసిస్టెన్స్ పైన వెళ్లి CE కొనేవాళ్లను ట్రాప్ చేసి, మళ్లీ కిందే క్లోజ్ అయింది (ఫేక్ బ్రేక్‌అవుట్).',
+    actionEn: 'Avoid chasing highs; watch for PE reversal if price stays below the rejection high.',
+    actionTe: 'హై దగ్గర తొందరపడి CE కొనవద్దు. ధర రిజెక్షన్ కింద ఉంటే PE అవకాశం చూడండి.',
+  },
+  {
+    tag: 'S-TRAP',
+    title: 'Bear Trap (Stop-Loss Hunt)',
+    bias: 'CE',
+    category: 'candle',
+    meaningEn: 'Wick swept below recent swing low to hit stop-losses, then closed back above support strongly.',
+    meaningTe: 'సపోర్ట్ కింద చిన్న విక్‌తో స్టాప్-లాస్ కొట్టి, ధర మళ్లీ బలంగా పైకి వచ్చి క్లోజ్ అయింది.',
+    actionEn: 'Classic SL-hunt sweep — watch for CE bounce once candle confirms above support.',
+    actionTe: 'ఇది SL హంటింగ్ ట్రాప్ — క్యాండిల్ సపోర్ట్ పైన క్లోజ్ అయితే CE అవకాశం చూడండి.',
+  },
 
   // Algo Strategy Markers
   {

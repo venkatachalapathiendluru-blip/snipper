@@ -98,6 +98,8 @@ export interface AlgoConfig {
   brokeragePerTrade: number;
   slippagePoints: number;
   paperCapital: number;
+  paperTestStartDate: string | null;
+  paperTestDays: number;
   strategyParams: Pick<
     StrategyParameters,
     | 'orbMinutes'
@@ -272,6 +274,8 @@ export const DEFAULT_ALGO_CONFIG: AlgoConfig = {
   brokeragePerTrade: 60,
   slippagePoints: 1.0,
   paperCapital: 100000,
+  paperTestStartDate: null,
+  paperTestDays: 10,
   strategyParams: {
     orbMinutes: 30,
     orbVolumeMultiplier: 1.1,

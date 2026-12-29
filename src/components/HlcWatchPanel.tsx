@@ -132,7 +132,7 @@ export function HlcWatchPanel({ symbol, savePlan, saved }: {
           : 'Checks completed 15-minute candles every 20 seconds while this page is open.'}</p>
       </div>
       <div className="flex items-center gap-2">
-        <a className={secondary} href="/api/upstox/connect">{watch ? 'Reconnect' : 'Connect Upstox'}</a>
+        <a className={secondary} href="/api/upstox/connect" target="_blank" rel="noopener noreferrer">{watch ? 'Reconnect' : 'Connect Upstox'}</a>
         <button type="button" disabled={busy || loading} className={secondary} onClick={() => void refresh()} aria-label="Refresh setup">
           <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
         </button>

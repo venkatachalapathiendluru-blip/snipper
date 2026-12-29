@@ -28,11 +28,14 @@ import { BacktestView } from './components/BacktestView';
 import { SnipperValueView } from './components/SnipperValueView';
 import { AlgoDeskView } from './components/AlgoDeskView';
 import { GuideView } from './components/GuideView';
+import { NewsView } from './components/NewsView';
+import { OrdersView } from './components/OrdersView';
 import { readSnipperRecords, SNIPPER_RECORD_EVENT, type SnipperRecord } from './engine/snipper';
 import type { AlgoMode } from './types/algo';
+import brandLogoImg from './assets/images/brand_logo_prism_1798456861753.jpg';
 
-type ActiveTab = 'landing' | 'terminal' | 'algo' | 'backtest' | 'strategies' | 'snipper' | 'guide';
-const ACTIVE_TABS: ActiveTab[] = ['landing', 'terminal', 'algo', 'backtest', 'strategies', 'snipper', 'guide'];
+type ActiveTab = 'landing' | 'terminal' | 'algo' | 'orders' | 'backtest' | 'strategies' | 'snipper' | 'news' | 'guide';
+const ACTIVE_TABS: ActiveTab[] = ['landing', 'terminal', 'algo', 'orders', 'backtest', 'strategies', 'snipper', 'news', 'guide'];
 const SYMBOL_IDS: SymbolId[] = ALL_SYMBOL_IDS;
 const TIMEFRAME_IDS: TimeframeId[] = ['5m', '15m', '1h', '1d'];
 const RANGE_IDS: RangeId[] = ['5d', '1mo', '3mo', '6mo', '1y'];
@@ -43,9 +46,9 @@ function readActiveTabFromUrl(): ActiveTab {
   return ACTIVE_TABS.includes(requested as ActiveTab) ? (requested as ActiveTab) : 'landing';
 }
 
-function readSessionSetting<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+function readSavedSetting<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
   try {
-    const saved = window.sessionStorage.getItem(key) as T | null;
+    const saved = (window.localStorage.getItem(key) ?? window.sessionStorage.getItem(key)) as T | null;
     return saved && allowed.includes(saved) ? saved : fallback;
   } catch {
     return fallback;
@@ -55,9 +58,9 @@ function readSessionSetting<T extends string>(key: string, allowed: readonly T[]
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>(readActiveTabFromUrl);
   const [snipperRecords, setSnipperRecords] = useState<SnipperRecord[]>(() => readSnipperRecords());
-  const [symbol, setSymbol] = useState<SymbolId>(() => readSessionSetting('niftydesk.symbol', SYMBOL_IDS, 'NIFTY50'));
-  const [timeframe, setTimeframe] = useState<TimeframeId>(() => readSessionSetting('niftydesk.timeframe', TIMEFRAME_IDS, '5m'));
-  const [range, setRange] = useState<RangeId>(() => readSessionSetting('niftydesk.range', RANGE_IDS, '5d'));
+  const [symbol, setSymbol] = useState<SymbolId>(() => readSavedSetting('niftydesk.symbol', SYMBOL_IDS, 'NIFTY50'));
+  const [timeframe, setTimeframe] = useState<TimeframeId>(() => readSavedSetting('niftydesk.timeframe', TIMEFRAME_IDS, '5m'));
+  const [range, setRange] = useState<RangeId>(() => readSavedSetting('niftydesk.range', RANGE_IDS, '5d'));
 
   const [history, setHistory] = useState<HistoryResponse | null>(null);
   const [quotes, setQuotes] = useState<TickerQuote[]>([]);
@@ -65,7 +68,6 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [upstoxStatus, setUpstoxStatus] = useState<UpstoxStatus | null>(null);
   const [upstoxVerified, setUpstoxVerified] = useState<'connected' | 'expired' | 'disconnected' | 'error' | null>(null);
-  const [upstoxConnecting, setUpstoxConnecting] = useState(false);
   const [terminalFullscreen, setTerminalFullscreen] = useState(false);
   const [algoState, setAlgoState] = useState<{ armed: boolean; mode: AlgoMode }>({
     armed: false,
@@ -118,9 +120,9 @@ export default function App() {
 
   useEffect(() => {
     try {
-      window.sessionStorage.setItem('niftydesk.symbol', symbol);
-      window.sessionStorage.setItem('niftydesk.timeframe', timeframe);
-      window.sessionStorage.setItem('niftydesk.range', range);
+      window.localStorage.setItem('niftydesk.symbol', symbol);
+      window.localStorage.setItem('niftydesk.timeframe', timeframe);
+      window.localStorage.setItem('niftydesk.range', range);
     } catch {
       // Keep app navigation usable when storage is unavailable.
     }
@@ -182,29 +184,36 @@ export default function App() {
       }
       if (verifyResp.ok) {
         const v = (await verifyResp.json()) as { state?: 'connected' | 'expired' | 'disconnected' | 'error' };
-        if (v.state) setUpstoxVerified(v.state);
+        if (v.state) {
+          setUpstoxVerified((prev) => (v.state === 'error' && prev === 'connected' ? prev : v.state!));
+        }
       }
     } catch {
       // ignore
     }
   }, []);
 
-  const handleConnectUpstox = useCallback(async () => {
-    setUpstoxConnecting(true);
-    try {
-      const resp = await fetch('/api/upstox/auth-url', { method: 'POST' });
-      const json = (await resp.json()) as { authUrl?: string; error?: string };
-      if (resp.ok && json.authUrl) {
-        window.location.href = json.authUrl;
-        return;
+  useEffect(() => {
+    const refreshOnReturn = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchUpstoxStatus();
       }
-      navigateToTab('snipper');
-    } catch {
-      navigateToTab('snipper');
-    } finally {
-      setUpstoxConnecting(false);
-    }
-  }, [navigateToTab]);
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'niftydesk.upstoxConnectedAt') {
+        void fetchUpstoxStatus();
+        void fetchHistory(symbol, timeframe, range, true);
+      }
+    };
+    window.addEventListener('focus', refreshOnReturn);
+    document.addEventListener('visibilitychange', refreshOnReturn);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('focus', refreshOnReturn);
+      document.removeEventListener('visibilitychange', refreshOnReturn);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [fetchUpstoxStatus, fetchHistory, symbol, timeframe, range]);
 
   useEffect(() => {
     fetchHistory(symbol, timeframe, range);
@@ -212,7 +221,7 @@ export default function App() {
 
   useEffect(() => {
     fetchQuotes();
-    const ms = activeTab === 'terminal' ? 3000 : 12000;
+    const ms = activeTab === 'terminal' ? 1500 : 12000;
     const quoteTimer = window.setInterval(fetchQuotes, ms);
     return () => window.clearInterval(quoteTimer);
   }, [fetchQuotes, activeTab]);
@@ -276,6 +285,11 @@ export default function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('upstox') === 'connected') {
+      try {
+        window.localStorage.setItem('niftydesk.upstoxConnectedAt', String(Date.now()));
+      } catch {
+        // ignore storage errors
+      }
       fetchUpstoxStatus();
       fetchHistory(symbol, timeframe, range, true);
       navigateToTab('snipper', true);
@@ -394,8 +408,10 @@ export default function App() {
   const navItems: Array<{ id: ActiveTab; label: string }> = [
     { id: 'terminal', label: 'Terminal' },
     { id: 'algo', label: 'Algo Desk' },
+    { id: 'orders', label: 'Orders' },
     { id: 'backtest', label: 'Backtest' },
     { id: 'snipper', label: 'SNIPPER' },
+    { id: 'news', label: 'News' },
     { id: 'guide', label: 'Guide' },
   ];
 
@@ -405,14 +421,19 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[#F8F9FB] text-[#1E2233]">
       {/* Clean White Groww-style Top Bar */}
       {!hideChrome && (
-      <header className="sticky top-0 z-40 h-[60px] px-5 lg:px-8 bg-white border-b border-[#ECEDF0] flex items-center justify-between gap-8">
+      <header className="sticky top-0 z-40 h-[60px] px-4 lg:px-6 bg-white/95 backdrop-blur-sm border-b border-[#ECEDF0] flex items-center justify-between gap-6">
         <button
           type="button"
           onClick={() => navigateToTab('landing')}
-          className="text-lg font-bold tracking-tight text-[#1E2233] whitespace-nowrap shrink-0 cursor-pointer"
+          className="flex items-center gap-2 text-lg font-bold tracking-tight text-[#1E2233] whitespace-nowrap shrink-0 cursor-pointer group"
           style={{ fontFamily: 'var(--font-display)' }}
         >
-          NiftyDesk
+          <img
+            src={brandLogoImg}
+            alt="NiftyDesk prism logo"
+            className="w-7 h-7 rounded-md object-contain mix-blend-multiply transition-transform duration-200 group-hover:scale-105"
+          />
+          <span>NiftyDesk</span>
         </button>
 
         <nav className="flex items-center gap-7 overflow-x-auto no-scrollbar">
@@ -451,9 +472,13 @@ export default function App() {
         </nav>
 
         <div className="shrink-0 flex items-center gap-2.5">
-          {/* Global Paper / Live Trading Switch (Always Visible) */}
+          {/* Global Paper / Live Trading Switch (High Contrast & Always Visible) */}
           <div
-            className="inline-flex items-center p-0.5 rounded-lg border border-[#ECEDF0] bg-[#F8F9FB]"
+            className={`inline-flex items-center p-0.5 rounded-lg border transition-colors ${
+              algoState.mode === 'live'
+                ? 'border-[#F2B5AA] bg-[#FEF2F0]'
+                : 'border-[#9BE6CE] bg-[#EBFCF7]'
+            }`}
             role="group"
             aria-label="Global Trading Mode"
           >
@@ -461,24 +486,26 @@ export default function App() {
               type="button"
               disabled={modeBusy}
               onClick={() => requestModeChange('paper')}
-              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-bold tracking-wide rounded-md transition-all cursor-pointer whitespace-nowrap ${
                 algoState.mode === 'paper'
-                  ? 'bg-white text-[#008B68] shadow-xs border border-[#CFEFE5]'
-                  : 'text-[#667085] hover:text-[#1E2233]'
+                  ? 'bg-[#008B68] text-white shadow-sm'
+                  : 'text-[#667085] hover:text-[#008B68]'
               }`}
             >
+              {algoState.mode === 'paper' && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
               PAPER
             </button>
             <button
               type="button"
               disabled={modeBusy}
               onClick={() => requestModeChange('live')}
-              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-bold tracking-wide rounded-md transition-all cursor-pointer whitespace-nowrap ${
                 algoState.mode === 'live'
-                  ? 'bg-[#C94126] text-white'
+                  ? 'bg-[#C94126] text-white shadow-sm'
                   : 'text-[#667085] hover:text-[#C94126]'
               }`}
             >
+              {algoState.mode === 'live' && <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />}
               LIVE
             </button>
           </div>
@@ -513,15 +540,16 @@ export default function App() {
             </span>
           </button>
           {upstoxVerified !== 'connected' && upstoxStatus?.hasApiKey && (
-            <button
-              type="button"
-              onClick={handleConnectUpstox}
-              disabled={upstoxConnecting}
-              className="hidden sm:flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#5367F5] bg-[#F3F5FF] border border-[#DCE2FF] hover:bg-[#EAEFFF] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            <a
+              href="/api/upstox/connect"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Opens Upstox login in a new tab"
+              className="hidden sm:flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#5367F5] bg-[#F3F5FF] border border-[#DCE2FF] hover:bg-[#EAEFFF] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Link2 className="w-3.5 h-3.5" />
-              {upstoxConnecting ? 'Connecting…' : upstoxVerified === 'expired' ? 'Reconnect' : 'Connect Upstox'}
-            </button>
+              {upstoxVerified === 'expired' ? 'Reconnect' : 'Connect Upstox'}
+            </a>
           )}
           <button
             type="button"
@@ -539,7 +567,7 @@ export default function App() {
           history={history}
           dailyLevels={analysis.dailyLevels}
           backtest={backtest}
-          onNavigate={(tab) => navigateToTab(tab === 'options' ? 'terminal' : tab === 'data' ? 'snipper' : tab)}
+          onNavigate={(tab) => navigateToTab(tab)}
         />
       )}
 
@@ -606,7 +634,7 @@ export default function App() {
       {activeTab === 'snipper' && <SnipperValueView />}
 
       {activeTab !== 'landing' && activeTab !== 'terminal' && activeTab !== 'snipper' && (
-        <main className="flex-1 w-full max-w-[1600px] mx-auto px-4 lg:px-8 py-5">
+        <main className="flex-1 w-full px-4 lg:px-6 py-4 vfx-fade-in">
           {error && (
             <div className="mb-4 px-4 py-3 rounded-lg border border-[#EB5B3C]/40 bg-[#FEF2F0] flex flex-wrap items-center justify-between gap-3 text-sm text-[#C94126]">
               <div className="flex items-center gap-2">
@@ -642,6 +670,21 @@ export default function App() {
               onRequestModeChange={requestModeChange}
               globalMode={algoState.mode}
             />
+          )}
+
+          {activeTab === 'orders' && (
+            <OrdersView
+              quotes={quotes}
+              onOpenSymbol={(sym) => {
+                setSymbol(sym);
+                navigateToTab('terminal');
+              }}
+              onNavigateTab={(tab) => navigateToTab(tab)}
+            />
+          )}
+
+          {activeTab === 'news' && (
+            <NewsView onConfirmTerminal={() => navigateToTab('terminal')} />
           )}
 
           {activeTab === 'guide' && (

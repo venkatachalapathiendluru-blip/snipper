@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  CalendarCheck,
   CheckCircle2,
   FlaskConical,
   Link2,
@@ -394,6 +395,67 @@ export function AlgoDeskView({ onStatusChange, onNavigateTab, onRequestModeChang
         </div>
       )}
 
+      {/* 10-Day Automatic Paper Trading Forward Test Banner */}
+      {(() => {
+        const startDate = status.config.paperTestStartDate;
+        const totalDays = status.config.paperTestDays || 10;
+        let currentDay = 0;
+        if (startDate) {
+          const startMs = new Date(`${startDate}T00:00:00Z`).getTime();
+          const nowMs = new Date(`${summary.sessionDate}T00:00:00Z`).getTime();
+          currentDay = Math.max(1, Math.min(totalDays, Math.floor((nowMs - startMs) / 86400000) + 1));
+        }
+        const pct = totalDays > 0 ? Math.min(100, Math.round((currentDay / totalDays) * 100)) : 0;
+        return (
+          <section className="rounded-xl border border-[#BFECE0] bg-gradient-to-r from-[#EBFCF7] via-white to-[#F3F5FF] px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-[#008B68] text-white flex items-center justify-center shrink-0">
+                <CalendarCheck className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[#1E2233]">
+                  <span>{totalDays}-Day Auto Paper Trading Test</span>
+                  {startDate ? (
+                    <span className="px-2 py-0.5 rounded bg-[#008B68] text-white text-[11px] font-mono tabular-nums">
+                      Day {currentDay} / {totalDays}
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded bg-[#EEF2FF] text-[#4338CA] text-[11px] font-semibold">
+                      Ready to start
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-[#5E6476] mt-0.5">
+                  {startDate
+                    ? `Started ${startDate} · Paper auto-execution runs without risking real money. Keep rules locked for ${totalDays} days before live review.`
+                    : `Auto-executes enabled signals in PAPER mode only with Profit Lock ${formatInr(status.config.dailyProfitLockRs)} and Max Loss ${formatInr(status.config.maxDailyLossRs)}.`}
+                </p>
+                {startDate && (
+                  <div className="mt-2 w-60 max-w-full h-1.5 bg-[#DCECE6] rounded-full overflow-hidden">
+                    <div className="h-full bg-[#00B386] rounded-full transition-all" style={{ width: `${pct}%` }} />
+                  </div>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void callAction(
+                  'start-paper-test',
+                  { days: 10 },
+                  '10-Day Automatic Paper Trading Test started! Server is armed in safe PAPER mode.',
+                  true
+                )
+              }
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#008B68] hover:bg-[#007457] rounded-lg cursor-pointer whitespace-nowrap disabled:opacity-50"
+            >
+              {startDate && isArmed && !isLive ? 'Restart 10-Day Test' : 'Start 10-Day Paper Test'}
+            </button>
+          </section>
+        );
+      })()}
+
       {/* KPI Strip: Account Balance & Performance */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-px bg-[#ECEDF0] border border-[#ECEDF0] rounded-xl overflow-hidden">
         <div className="bg-white px-4 py-3.5">
@@ -547,15 +609,15 @@ export function AlgoDeskView({ onStatusChange, onNavigateTab, onRequestModeChang
                       if (onRequestModeChange) onRequestModeChange(m);
                       else updateDraft('mode', m);
                     }}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                    className={`px-3 py-1.5 text-xs font-bold rounded-md cursor-pointer transition-all ${
                       draft.mode === m
                         ? m === 'live'
-                          ? 'bg-[#C94126] text-white'
-                          : 'bg-white text-[#008B68] border border-[#ECEDF0] shadow-xs'
+                          ? 'bg-[#C94126] text-white shadow-xs'
+                          : 'bg-[#008B68] text-white shadow-xs'
                         : 'text-[#667085] hover:text-[#1E2233]'
                     }`}
                   >
-                    {m === 'paper' ? 'Paper' : 'Live Upstox'}
+                    {m === 'paper' ? 'Paper Mode' : 'Live Upstox'}
                   </button>
                 ))}
               </div>

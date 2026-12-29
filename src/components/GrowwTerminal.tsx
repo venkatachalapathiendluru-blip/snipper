@@ -29,14 +29,26 @@ import {
   Square,
   Ruler,
   Undo2,
+  Redo2,
   Trash2,
   Zap,
   Slash,
   Activity,
-  HelpCircle,
+  Eye,
+  EyeOff,
   PanelRightOpen,
   Columns2,
+  Columns3,
+  Rows2,
   LayoutGrid,
+  Camera,
+  Newspaper,
+  Crosshair,
+  Spline,
+  Type,
+  Check,
+  BarChart3,
+  Layers,
 } from 'lucide-react';
 import {
   ALL_SYMBOL_IDS,
@@ -71,13 +83,17 @@ import {
   buildOptionCandlesFromSpot,
   buildOptionChain,
   detectCandlePatterns,
+  detectCandleTraps,
   getUpcomingExpiries,
 } from '../engine/options';
 import {
   computeEMA,
   computeLastNDaysLevels,
+  computeOpeningRange,
   computeRangeVolumeProfile,
+  computeSessionVolumeProfiles,
   computeSessionVWAP,
+  detectFairValueGaps,
   formatInr,
   formatIstDateTime,
   formatPrice,
@@ -95,7 +111,6 @@ import {
   type SnipperFormulaId,
   type SnipperRecord,
 } from '../engine/snipper';
-import { SIGNAL_GUIDE_ITEMS } from '../data/signalGuide';
 
 interface GrowwTerminalProps {
   snipperRecords: SnipperRecord[];
@@ -125,7 +140,7 @@ interface GrowwTerminalProps {
   focusedSignal: StrategySignal | null;
   focusedTrade: TradeRecord | null;
   onClearFocus: () => void;
-  onNavigateTab: (tab: 'backtest' | 'strategies' | 'algo' | 'snipper') => void;
+  onNavigateTab: (tab: 'backtest' | 'strategies' | 'algo' | 'snipper' | 'news') => void;
   fullscreen?: boolean;
   onFullscreenChange?: (next: boolean) => void;
   tradingMode?: 'paper' | 'live';
@@ -199,6 +214,7 @@ export function GrowwTerminal({
   const [liveChain, setLiveChain] = useState<OptionChainSnapshot | null>(null);
   const [liveChainLoading, setLiveChainLoading] = useState(false);
   const [liveChainError, setLiveChainError] = useState('');
+  const [chainTickAt, setChainTickAt] = useState<number>(0);
 
   useEffect(() => {
     setLiveChain(null);
@@ -212,7 +228,8 @@ export function GrowwTerminal({
       if (initial) setLiveChainLoading(true);
       try {
         const resp = await fetch(
-          `/api/upstox/options?symbol=${encodeURIComponent(symbol)}&expiry=auto`
+          `/api/upstox/options?symbol=${encodeURIComponent(symbol)}&expiry=auto`,
+          { cache: 'no-store' }
         );
         const json = (await resp.json()) as {
           connected?: boolean;
@@ -223,6 +240,7 @@ export function GrowwTerminal({
           if (resp.ok && json.connected && json.chain) {
             setLiveChain(json.chain);
             setLiveChainError('');
+            setChainTickAt(Date.now());
           } else {
             setLiveChain(null);
             setLiveChainError(json.error ?? `Upstox returned HTTP ${resp.status}.`);
@@ -238,7 +256,7 @@ export function GrowwTerminal({
       }
     };
     loadChain(true);
-    const id = window.setInterval(() => loadChain(false), 3000);
+    const id = window.setInterval(() => loadChain(false), 1500);
     return () => {
       active = false;
       window.clearInterval(id);
@@ -299,16 +317,63 @@ export function GrowwTerminal({
     }
   }, [symbol, chain.atmStrike]);
 
-  // Right dock panel + multi-chart layout (1-4) + Settings + FRVP + RSI + Instant Trade
+  // Right dock panel + multi-chart layout (6 presets) + Settings + FRVP + SVP + RSI + Instant Trade
   const [rightPanel, setRightPanel] = useState<RightPanelMode>('chain');
   const [layoutMode, setLayoutMode] = useState<'standard' | 'wide' | 'split'>('standard');
-  const [chartCount, setChartCount] = useState<1 | 2 | 3 | 4>(1);
+  const [gridLayout, setGridLayout] = useState<'1' | '2h' | '2v' | '3' | '3c' | '3ff' | '4'>(() => {
+    try {
+      const saved = window.localStorage.getItem('niftydesk.gridLayout');
+      if (saved && ['1', '2h', '2v', '3', '3c', '3ff', '4'].includes(saved)) {
+        return saved as '1' | '2h' | '2v' | '3' | '3c' | '3ff' | '4';
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return '1';
+  });
+  const [activePane, setActivePane] = useState<1 | 2 | 3 | 4>(1);
+  const chartCount =
+    gridLayout === '1'
+      ? 1
+      : gridLayout === '2h' || gridLayout === '2v'
+      ? 2
+      : gridLayout === '3' || gridLayout === '3c' || gridLayout === '3ff'
+      ? 3
+      : 4;
   const lastViewportKeyRef = useRef<string>('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [showMsr, setShowMsr] = useState(true);
   const [showGreeks, setShowGreeks] = useState(false);
-  const [showRsi, setShowRsi] = useState(true);
+  const [showRsi, setShowRsi] = useState(false);
+  const [plainMode, setPlainMode] = useState(false);
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const layoutMenuRef = useRef<HTMLDivElement>(null);
+  const [fundflowMenuOpen, setFundflowMenuOpen] = useState(false);
+  const fundflowMenuRef = useRef<HTMLDivElement>(null);
+  const [fundflowContracts, setFundflowContracts] = useState<{
+    symbol: SymbolId;
+    strike: number;
+    expiry: string;
+    ceKey: string;
+    ceLabel: string;
+    peKey: string;
+    peLabel: string;
+  } | null>(null);
+  const [fundflowLoading, setFundflowLoading] = useState(false);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('niftydesk.gridLayout', gridLayout);
+    } catch {
+      // ignore storage errors
+    }
+  }, [gridLayout]);
   const [showFrvp, setShowFrvp] = useState(true);
+  const [showSvp, setShowSvp] = useState(true);
+  const [showOrb, setShowOrb] = useState(true);
+  const [showSnipperLines, setShowSnipperLines] = useState(true);
+  const [showTraps, setShowTraps] = useState(true);
+  const [newsBadge, setNewsBadge] = useState<{ verdict: string; score: number } | null>(null);
   const [frvpPicking, setFrvpPicking] = useState(false);
   const [frvpAnchorStart, setFrvpAnchorStart] = useState<number | null>(null);
   const [frvpRange, setFrvpRange] = useState<{ from: number; to: number } | null>(null);
@@ -320,24 +385,171 @@ export function GrowwTerminal({
   const indicatorsMenuRef = useRef<HTMLDivElement>(null);
   const [symbolMenuOpen, setSymbolMenuOpen] = useState(false);
   const symbolMenuRef = useRef<HTMLDivElement>(null);
-  const [guideModalOpen, setGuideModalOpen] = useState(false);
-  const [guideQuery, setGuideQuery] = useState('');
   const [chartMode, setChartMode] = useState<'engine' | 'tradingview'>('engine');
   const [showPatternsOnChart, setShowPatternsOnChart] = useState(true);
   const [highlightedDayKey, setHighlightedDayKey] = useState<string | null>(null);
   const [hoveredCandle, setHoveredCandle] = useState<Candle | null>(null);
   const [istClock, setIstClock] = useState('');
 
-  // ESC exits fullscreen hide-all mode cleanly
+  // ESC exits fullscreen; F toggles fullscreen hide-all mode (ignoring form inputs)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isFormField =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
       if (e.key === 'Escape' && fullscreen) {
         onFullscreenChange?.(false);
+        return;
+      }
+      if (!isFormField && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'f' || e.key === 'F')) {
+        e.preventDefault();
+        onFullscreenChange?.(!fullscreen);
+        window.setTimeout(() => {
+          const c = chartContainerRef.current;
+          if (chartRef.current && c && c.clientWidth > 0 && c.clientHeight > 0) {
+            chartRef.current.applyOptions({ width: c.clientWidth, height: c.clientHeight });
+          }
+          requestAnimationFrame(drawOverlays);
+        }, 120);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [fullscreen, onFullscreenChange]);
+
+  // Close layout & fundflow dropdowns on outside click or Escape
+  useEffect(() => {
+    if (!layoutMenuOpen && !fundflowMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (layoutMenuRef.current && !layoutMenuRef.current.contains(e.target as Node)) {
+        setLayoutMenuOpen(false);
+      }
+      if (fundflowMenuRef.current && !fundflowMenuRef.current.contains(e.target as Node)) {
+        setFundflowMenuOpen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLayoutMenuOpen(false);
+        setFundflowMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onEsc);
+    };
+  }, [layoutMenuOpen, fundflowMenuOpen]);
+
+  // Resolve Fundflow CE/PE contract keys for the selected index whenever 3ff layout is active
+  const resolveFundflowPair = useCallback(
+    async (targetSymbol: SymbolId) => {
+      if (!(OPTION_SYMBOL_IDS as readonly SymbolId[]).includes(targetSymbol)) {
+        setFundflowContracts(null);
+        return;
+      }
+      setFundflowLoading(true);
+      try {
+        const resp = await fetch(`/api/upstox/options?symbol=${encodeURIComponent(targetSymbol)}&expiry=auto`, {
+          cache: 'no-store',
+        });
+        if (!resp.ok) return;
+        const data = (await resp.json()) as {
+          expiry?: string;
+          atmStrike?: number;
+          rows?: Array<{
+            strike: number;
+            ce?: { instrumentKey?: string };
+            pe?: { instrumentKey?: string };
+          }>;
+        };
+        const rows = Array.isArray(data.rows) ? data.rows : [];
+        if (rows.length === 0) return;
+        const latestRec = [...snipperRecords]
+          .filter((r) => r.symbol === targetSymbol)
+          .sort((a, b) => a.date.localeCompare(b.date))
+          .at(-1);
+        const anchorStrike = latestRec?.fundFlow ?? data.atmStrike ?? rows[Math.floor(rows.length / 2)].strike;
+        const nearest = rows.reduce((best, row) =>
+          Math.abs(row.strike - anchorStrike) < Math.abs(best.strike - anchorStrike) ? row : best
+        , rows[0]);
+        const ceKey = nearest?.ce?.instrumentKey;
+        const peKey = nearest?.pe?.instrumentKey;
+        if (ceKey && peKey) {
+          const short = SYMBOL_CATALOG[targetSymbol].shortName;
+          setFundflowContracts({
+            symbol: targetSymbol,
+            strike: nearest.strike,
+            expiry: data.expiry ?? '',
+            ceKey,
+            ceLabel: `${short} ${nearest.strike} CE`,
+            peKey,
+            peLabel: `${short} ${nearest.strike} PE`,
+          });
+        }
+      } catch {
+        // keep last resolved pair
+      } finally {
+        setFundflowLoading(false);
+      }
+    },
+    [snipperRecords]
+  );
+
+  useEffect(() => {
+    if (gridLayout === '3ff' && (OPTION_SYMBOL_IDS as readonly SymbolId[]).includes(symbol)) {
+      if (!fundflowContracts || fundflowContracts.symbol !== symbol) {
+        void resolveFundflowPair(symbol);
+      }
+    }
+  }, [gridLayout, symbol, fundflowContracts, resolveFundflowPair]);
+
+  const openFundflowThreeChart = useCallback(
+    (targetSymbol: SymbolId) => {
+      setFundflowMenuOpen(false);
+      setSelectedInstrument({ mode: 'spot', strike: chain.atmStrike, type: 'CE' });
+      if (targetSymbol !== symbol) onSymbolChange(targetSymbol);
+      setGridLayout('3ff');
+      setActivePane(1);
+      void resolveFundflowPair(targetSymbol);
+      window.setTimeout(() => {
+        const c = chartContainerRef.current;
+        if (chartRef.current && c && c.clientWidth > 0 && c.clientHeight > 0) {
+          chartRef.current.applyOptions({ width: c.clientWidth, height: c.clientHeight });
+        }
+        requestAnimationFrame(drawOverlays);
+      }, 120);
+    },
+    [symbol, onSymbolChange, chain.atmStrike, resolveFundflowPair]
+  );
+
+  // Fetch compact live News sentiment pill for Terminal toolbar
+  useEffect(() => {
+    let active = true;
+    const loadNews = async () => {
+      try {
+        const resp = await fetch('/api/news');
+        if (!resp.ok) return;
+        const json = (await resp.json()) as { verdict?: string; sentimentScore?: number };
+        if (active && typeof json.sentimentScore === 'number') {
+          setNewsBadge({ verdict: json.verdict ?? 'Neutral', score: json.sentimentScore });
+        }
+      } catch {
+        // non-critical pill
+      }
+    };
+    void loadNews();
+    const id = window.setInterval(() => void loadNews(), 5 * 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, []);
 
   // Clear anchored FRVP when symbol/timeframe/range changes
   useEffect(() => {
@@ -382,11 +594,30 @@ export function GrowwTerminal({
     }
   }, [rightPanel, loadAccountData]);
 
-  // Manual Drawing Tools (persisted per symbol)
+  // Manual Drawing Tools (persisted per symbol) — Trendline, HLine, Rect, Measure, Multipoint Curve, Text & Manual FRVP
+  // Includes full Undo/Redo stacks and click-and-move dragging in cursor mode.
+  const DRAW_COLORS = ['#5367F5', '#008B68', '#EB5B3C', '#D97706', '#7C3AED', '#0F766E', '#0F172A'];
   const [activeTool, setActiveTool] = useState<DrawingTool>('cursor');
+  const [drawColor, setDrawColor] = useState<string>('#5367F5');
   const [drawings, setDrawings] = useState<ManualDrawing[]>([]);
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
   const [draftStart, setDraftStart] = useState<ManualDrawingPoint | null>(null);
   const [draftCursor, setDraftCursor] = useState<ManualDrawingPoint | null>(null);
+  const [draftCurvePoints, setDraftCurvePoints] = useState<ManualDrawingPoint[]>([]);
+  const undoStackRef = useRef<ManualDrawing[][]>([]);
+  const redoStackRef = useRef<ManualDrawing[][]>([]);
+  const [, setHistoryTick] = useState(0);
+  const dragStateRef = useRef<{
+    id: string;
+    mode: 'move' | 'p1' | 'p2';
+    startTime: number;
+    startPrice: number;
+    startX: number;
+    startY: number;
+    original: ManualDrawing;
+    moved: boolean;
+  } | null>(null);
+  const [isDraggingDrawing, setIsDraggingDrawing] = useState(false);
 
   const storageKey = `niftydesk_drawings_${symbol}`;
   useEffect(() => {
@@ -396,11 +627,16 @@ export function GrowwTerminal({
     } catch {
       setDrawings([]);
     }
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    setHistoryTick((t) => t + 1);
     setDraftStart(null);
     setDraftCursor(null);
+    setDraftCurvePoints([]);
+    setSelectedDrawingId(null);
   }, [storageKey]);
 
-  const persistDrawings = (next: ManualDrawing[]) => {
+  const saveDrawingsToStorage = (next: ManualDrawing[]) => {
     setDrawings(next);
     try {
       window.localStorage.setItem(storageKey, JSON.stringify(next));
@@ -408,6 +644,107 @@ export function GrowwTerminal({
       // ignore quota errors
     }
   };
+
+  const persistDrawings = (next: ManualDrawing[], recordUndo = true) => {
+    if (recordUndo) {
+      undoStackRef.current = [...undoStackRef.current.slice(-49), drawings];
+      redoStackRef.current = [];
+      setHistoryTick((t) => t + 1);
+    }
+    saveDrawingsToStorage(next);
+  };
+
+  const handleUndoDrawing = () => {
+    if (undoStackRef.current.length === 0) return;
+    const prev = undoStackRef.current.pop()!;
+    redoStackRef.current = [...redoStackRef.current.slice(-49), drawings];
+    setHistoryTick((t) => t + 1);
+    saveDrawingsToStorage(prev);
+    setSelectedDrawingId(null);
+  };
+
+  const handleRedoDrawing = () => {
+    if (redoStackRef.current.length === 0) return;
+    const next = redoStackRef.current.pop()!;
+    undoStackRef.current = [...undoStackRef.current.slice(-49), drawings];
+    setHistoryTick((t) => t + 1);
+    saveDrawingsToStorage(next);
+    setSelectedDrawingId(null);
+  };
+
+  const canUndoDrawing = undoStackRef.current.length > 0;
+  const canRedoDrawing = redoStackRef.current.length > 0;
+
+  const selectedDrawing = drawings.find((d) => d.id === selectedDrawingId) ?? null;
+
+  const updateSelectedDrawing = (patch: Partial<Pick<ManualDrawing, 'color' | 'text'>>) => {
+    if (!selectedDrawingId) return;
+    persistDrawings(drawings.map((d) => (d.id === selectedDrawingId ? { ...d, ...patch } : d)));
+  };
+
+  const deleteSelectedDrawing = () => {
+    if (!selectedDrawingId) return;
+    persistDrawings(drawings.filter((d) => d.id !== selectedDrawingId));
+    setSelectedDrawingId(null);
+  };
+
+  const commitDraftCurve = () => {
+    if (draftCurvePoints.length >= 2) {
+      const created: ManualDrawing = {
+        id: `dr-${Date.now()}`,
+        tool: 'curve',
+        p1: draftCurvePoints[0],
+        p2: draftCurvePoints[draftCurvePoints.length - 1],
+        points: draftCurvePoints,
+        color: drawColor,
+      };
+      persistDrawings([...drawings, created]);
+      setSelectedDrawingId(created.id);
+    }
+    setDraftCurvePoints([]);
+    setDraftCursor(null);
+    setActiveTool('cursor');
+  };
+
+  // Keyboard shortcuts: Ctrl/Cmd+Z undo, Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z redo, Enter commits curve, Esc cancels/deselects, Delete removes selected
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isField =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+      if (isField) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedoDrawing();
+        else handleUndoDrawing();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedoDrawing();
+        return;
+      }
+      if (e.key === 'Enter' && activeTool === 'curve' && draftCurvePoints.length >= 2) {
+        e.preventDefault();
+        commitDraftCurve();
+      } else if (e.key === 'Escape') {
+        if (draftCurvePoints.length > 0 || draftStart) {
+          setDraftCurvePoints([]);
+          setDraftStart(null);
+          setDraftCursor(null);
+          setActiveTool('cursor');
+        } else if (selectedDrawingId) {
+          setSelectedDrawingId(null);
+        }
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedDrawingId) {
+        e.preventDefault();
+        deleteSelectedDrawing();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   useEffect(() => {
     if (!indicatorsOpen && !symbolMenuOpen) return;
@@ -523,12 +860,21 @@ export function GrowwTerminal({
     activeOptReqKey,
   ]);
 
-  // Actionable CE / PE Option Signals derived from Morning Star, Evening Star, Hammer, Shooting Star, Engulfing!
+  // Actionable CE / PE Option Signals + Liquidity Trap Detection (Bull/Bear Traps)
   const spotPatterns = useMemo(() => detectCandlePatterns(spotCandles), [spotCandles]);
+  const spotTraps = useMemo(() => detectCandleTraps(spotCandles), [spotCandles]);
   const optionPatterns = useMemo(
     () => (selectedInstrument.mode === 'option' ? detectCandlePatterns(optionCandles) : []),
     [selectedInstrument.mode, optionCandles]
   );
+  const optionTraps = useMemo(
+    () => (selectedInstrument.mode === 'option' ? detectCandleTraps(optionCandles) : []),
+    [selectedInstrument.mode, optionCandles]
+  );
+  const latestTrap =
+    selectedInstrument.mode === 'option'
+      ? optionTraps[optionTraps.length - 1] ?? null
+      : spotTraps[spotTraps.length - 1] ?? null;
   const actionableSignals = useMemo(
     () => buildActionableOptionSignals(spotCandles, chain, activeLotSize),
     [spotCandles, chain, activeLotSize]
@@ -570,6 +916,30 @@ export function GrowwTerminal({
   const activeEma20 = selectedInstrument.mode === 'option' ? optEma20 : ema20;
   const activeEma50 = selectedInstrument.mode === 'option' ? optEma50 : ema50;
   const activeVwap = selectedInstrument.mode === 'option' ? optVwap : vwap;
+  const activeTraps = selectedInstrument.mode === 'option' ? optionTraps : spotTraps;
+  const sessionProfiles = useMemo(
+    () => computeSessionVolumeProfiles(activeCandles, 22, 70, 6),
+    [activeCandles]
+  );
+  const fvgZones = useMemo(
+    () => detectFairValueGaps(activeCandles, 14),
+    [activeCandles]
+  );
+  const openingRange = useMemo(
+    () => (timeframe === '1d' ? null : computeOpeningRange(activeCandles, 30)),
+    [activeCandles, timeframe]
+  );
+  const activeFrvpSummary = useMemo(() => {
+    if (activeCandles.length < 6) return null;
+    const startIdx = frvpRange ? frvpRange.from : Math.max(0, Math.floor(visibleRange.from));
+    const endIdx = frvpRange ? frvpRange.to : Math.min(activeCandles.length - 1, Math.ceil(visibleRange.to));
+    const vp = computeRangeVolumeProfile(activeCandles, startIdx, endIdx, 30, 70);
+    if (!vp) return null;
+    const totalBuy = vp.bins.reduce((s, b) => s + b.buyVolume, 0);
+    const buyPct = vp.totalVolume > 0 ? Math.round((totalBuy / vp.totalVolume) * 100) : 50;
+    return { poc: vp.poc, vah: vp.vah, val: vp.val, buyPct, anchored: Boolean(frvpRange) };
+  }, [activeCandles, frvpRange, visibleRange.from, visibleRange.to]);
+  const latestSessionProfile = sessionProfiles[sessionProfiles.length - 1] ?? null;
 
   const activeTitle =
     selectedInstrument.mode === 'option'
@@ -741,12 +1111,22 @@ export function GrowwTerminal({
     resistanceStrike,
     maxPain: chain.maxPain,
     drawings,
+    selectedDrawingId,
     draftStart,
     draftCursor,
+    draftCurvePoints,
+    drawColor,
     activeTool,
     fundflowLines,
     showFrvp,
+    showSvp,
+    showOrb,
+    openingRange,
+    showSnipperLines,
+    sessionProfiles,
+    fvgZones,
     frvpRange,
+    plainMode,
   });
 
   useEffect(() => {
@@ -765,12 +1145,22 @@ export function GrowwTerminal({
       resistanceStrike,
       maxPain: chain.maxPain,
       drawings,
+      selectedDrawingId,
       draftStart,
       draftCursor,
+      draftCurvePoints,
+      drawColor,
       activeTool,
       fundflowLines,
       showFrvp,
+      showSvp,
+      showOrb,
+      openingRange,
+      showSnipperLines,
+      sessionProfiles,
+      fvgZones,
       frvpRange,
+      plainMode,
     };
   }, [
     activeCandles,
@@ -787,12 +1177,22 @@ export function GrowwTerminal({
     resistanceStrike,
     chain.maxPain,
     drawings,
+    selectedDrawingId,
     draftStart,
     draftCursor,
+    draftCurvePoints,
+    drawColor,
     activeTool,
     fundflowLines,
     showFrvp,
+    showSvp,
+    showOrb,
+    openingRange,
+    showSnipperLines,
+    sessionProfiles,
+    fvgZones,
     frvpRange,
+    plainMode,
   ]);
 
   const timeToX = (chart: IChartApi, t: number): number | null => {
@@ -838,7 +1238,7 @@ export function GrowwTerminal({
     ctx.clearRect(0, 0, width, height);
 
     const st = overlayStateRef.current;
-    if (st.candles.length === 0) return;
+    if (st.candles.length === 0 || st.plainMode) return;
 
     const plotWidth = Math.max(0, width - (chart.priceScale('right').width() || 62));
     const plotHeight = Math.max(0, height - 26);
@@ -952,6 +1352,129 @@ export function GrowwTerminal({
       }
     }
 
+    // Fair Value Gaps (FVG) — bullish emerald / bearish coral zones
+    if (st.overlays.fvg && st.fvgZones.length > 0) {
+      for (const gap of st.fvgZones) {
+        const yTop = series.priceToCoordinate(gap.high);
+        const yBot = series.priceToCoordinate(gap.low);
+        const xStart = timeScale.logicalToCoordinate(gap.startIndex as never);
+        const xEnd = timeScale.logicalToCoordinate(gap.endIndex as never);
+        if (yTop === null || yBot === null) continue;
+        const left = Math.max(0, xStart ?? 0);
+        const right = Math.min(plotWidth, xEnd ?? plotWidth);
+        if (right <= left || left > plotWidth) continue;
+        const isBull = gap.type === 'bullish';
+        ctx.fillStyle = isBull
+          ? gap.mitigated ? 'rgba(0, 179, 134, 0.05)' : 'rgba(0, 179, 134, 0.14)'
+          : gap.mitigated ? 'rgba(235, 91, 60, 0.05)' : 'rgba(235, 91, 60, 0.14)';
+        ctx.fillRect(left, Math.min(yTop, yBot), right - left, Math.max(3, Math.abs(yBot - yTop)));
+        ctx.strokeStyle = isBull ? 'rgba(4, 120, 87, 0.45)' : 'rgba(185, 28, 28, 0.45)';
+        ctx.lineWidth = gap.mitigated ? 0.6 : 0.9;
+        ctx.setLineDash([3, 2]);
+        ctx.strokeRect(left, Math.min(yTop, yBot), right - left, Math.max(3, Math.abs(yBot - yTop)));
+        ctx.setLineDash([]);
+      }
+    }
+
+    // Session Range Volume Profile (SVP) — per trading day profile with POC, VAH, VAL
+    if (st.showSvp && st.sessionProfiles.length > 0) {
+      for (let si = 0; si < st.sessionProfiles.length; si++) {
+        const ses = st.sessionProfiles[si];
+        const x1Raw = timeScale.logicalToCoordinate(ses.startIndex as never);
+        const x2Raw = timeScale.logicalToCoordinate(ses.endIndex as never);
+        if (x1Raw === null && x2Raw === null) continue;
+        const xStart = Math.max(0, x1Raw ?? 0);
+        const xEnd = Math.min(plotWidth, x2Raw ?? plotWidth);
+        if (xEnd < 0 || xStart > plotWidth || xEnd - xStart < 18) continue;
+
+        // Vertical session start divider + date badge
+        if (x1Raw !== null && x1Raw >= 0 && x1Raw <= plotWidth) {
+          ctx.strokeStyle = 'rgba(100, 116, 139, 0.28)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(x1Raw, 0);
+          ctx.lineTo(x1Raw, plotHeight);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.font = '600 9px "JetBrains Mono", monospace';
+          drawPill(ses.shortLabel, x1Raw + 4, 24, '#F1F5F9', '#475569', '#CBD5E1');
+        }
+
+        const maxBarW = Math.min(108, Math.max(24, (xEnd - xStart) * 0.4));
+        for (const bin of ses.bins) {
+          const yH = series.priceToCoordinate(bin.priceHigh);
+          const yL = series.priceToCoordinate(bin.priceLow);
+          if (yH === null || yL === null) continue;
+          const totalW = (bin.volume / ses.maxBinVolume) * maxBarW;
+          const buyFrac = bin.volume > 0 ? bin.buyVolume / bin.volume : 0.5;
+          const buyW = totalW * buyFrac;
+          const top = Math.min(yH, yL) + 0.5;
+          const h = Math.max(1.8, Math.abs(yL - yH) - 0.8);
+          if (bin.isPoc) {
+            ctx.fillStyle = 'rgba(79, 70, 229, 0.52)';
+            ctx.fillRect(xStart, top, totalW, h);
+          } else {
+            const alpha = bin.isValueArea ? 0.28 : 0.11;
+            ctx.fillStyle = `rgba(0, 179, 134, ${alpha})`;
+            ctx.fillRect(xStart, top, buyW, h);
+            ctx.fillStyle = `rgba(235, 91, 60, ${alpha})`;
+            ctx.fillRect(xStart + buyW, top, totalW - buyW, h);
+          }
+        }
+
+        // Session POC / VAH / VAL lines inside the session span
+        const yPoc = series.priceToCoordinate(ses.poc);
+        if (yPoc !== null && yPoc > 8 && yPoc < plotHeight - 6) {
+          ctx.strokeStyle = 'rgba(67, 56, 202, 0.88)';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.moveTo(xStart, yPoc);
+          ctx.lineTo(xEnd, yPoc);
+          ctx.stroke();
+
+          // Extend previous session's POC into the next session as developing magnet
+          const nextSes = st.sessionProfiles[si + 1];
+          if (nextSes) {
+            const nextEnd = Math.min(plotWidth, timeScale.logicalToCoordinate(nextSes.endIndex as never) ?? plotWidth);
+            if (nextEnd > xEnd) {
+              ctx.strokeStyle = 'rgba(67, 56, 202, 0.35)';
+              ctx.lineWidth = 1;
+              ctx.setLineDash([4, 4]);
+              ctx.beginPath();
+              ctx.moveTo(xEnd, yPoc);
+              ctx.lineTo(nextEnd, yPoc);
+              ctx.stroke();
+              ctx.setLineDash([]);
+            }
+          }
+        }
+        const yVah = series.priceToCoordinate(ses.vah);
+        if (yVah !== null && yVah > 8 && yVah < plotHeight - 6) {
+          ctx.strokeStyle = 'rgba(4, 120, 87, 0.45)';
+          ctx.lineWidth = 0.9;
+          ctx.setLineDash([2, 2]);
+          ctx.beginPath();
+          ctx.moveTo(xStart, yVah);
+          ctx.lineTo(xEnd, yVah);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        const yVal = series.priceToCoordinate(ses.val);
+        if (yVal !== null && yVal > 8 && yVal < plotHeight - 6) {
+          ctx.strokeStyle = 'rgba(185, 28, 28, 0.45)';
+          ctx.lineWidth = 0.9;
+          ctx.setLineDash([2, 2]);
+          ctx.beginPath();
+          ctx.moveTo(xStart, yVal);
+          ctx.lineTo(xEnd, yVal);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+    }
+
     // Fixed Range Volume Profile (FRVP) with Buy/Sell split + solid POC/VAH/VAL lines
     if ((st.showFrvp || st.overlays.volumeProfile) && st.candles.length > 5) {
       const visRng = timeScale.getVisibleLogicalRange();
@@ -972,9 +1495,9 @@ export function GrowwTerminal({
           : Math.min(148, plotWidth * 0.16);
 
         if (st.frvpRange) {
-          ctx.fillStyle = 'rgba(79, 70, 229, 0.045)';
+          ctx.fillStyle = 'rgba(79, 70, 229, 0.05)';
           ctx.fillRect(xLeft, 0, xRight - xLeft, plotHeight);
-          ctx.strokeStyle = 'rgba(79, 70, 229, 0.55)';
+          ctx.strokeStyle = 'rgba(79, 70, 229, 0.6)';
           ctx.lineWidth = 1.25;
           ctx.setLineDash([]);
           ctx.beginPath();
@@ -983,6 +1506,18 @@ export function GrowwTerminal({
           ctx.moveTo(xRight, 0);
           ctx.lineTo(xRight, plotHeight);
           ctx.stroke();
+
+          const totalBuy = frvp.bins.reduce((s, b) => s + b.buyVolume, 0);
+          const buyPct = frvp.totalVolume > 0 ? Math.round((totalBuy / frvp.totalVolume) * 100) : 50;
+          ctx.font = '600 10px "JetBrains Mono", monospace';
+          drawPill(
+            `FRVP POC ${frvp.poc.toFixed(1)} · B ${buyPct}% / S ${100 - buyPct}%`,
+            xLeft + 6,
+            42,
+            '#EEF2FF',
+            '#4338CA',
+            '#A5B4FC'
+          );
         }
 
         for (const bin of frvp.bins) {
@@ -998,7 +1533,7 @@ export function GrowwTerminal({
           const baseRight = st.frvpRange ? xLeft + totalW : plotWidth;
 
           if (bin.isPoc) {
-            ctx.fillStyle = 'rgba(79, 70, 229, 0.58)';
+            ctx.fillStyle = 'rgba(79, 70, 229, 0.62)';
             ctx.fillRect(baseRight - totalW, top, totalW, h);
           } else {
             const alpha = bin.isValueArea ? 0.34 : 0.14;
@@ -1034,7 +1569,7 @@ export function GrowwTerminal({
     }
 
     // SNIPPER / Fundflow Levels (H2, H1, Pivot/FF, L2, L1) — solid lines + crisp padded pills
-    if (st.mode === 'spot' && st.fundflowLines.length > 0) {
+    if (st.showSnipperLines && st.mode === 'spot' && st.fundflowLines.length > 0) {
       for (const level of st.fundflowLines) {
         const y = series.priceToCoordinate(level.price);
         if (y === null || y < 8 || y > plotHeight - 6) continue;
@@ -1145,26 +1680,157 @@ export function GrowwTerminal({
       }
     }
 
-    // Render User Manual Drawings (Trendlines, Horizontal Lines, Rectangles, Price Range Measure)
-    const renderDrawing = (d: ManualDrawing, isDraft = false) => {
+    // Opening Range Breakout box (09:15–09:45 IST ORH / ORL) — trader's key intraday bias band
+    if (st.showOrb && st.openingRange) {
+      const orb = st.openingRange;
+      const yH = series.priceToCoordinate(orb.orh);
+      const yL = series.priceToCoordinate(orb.orl);
+      const xStart = Math.max(0, timeScale.logicalToCoordinate(orb.startIndex as never) ?? 0);
+      const xBoxEnd = Math.min(plotWidth, Math.max(xStart + 24, timeScale.logicalToCoordinate(orb.endIndex as never) ?? xStart + 40));
+      if (yH !== null && yL !== null) {
+        ctx.fillStyle = 'rgba(2, 132, 199, 0.06)';
+        ctx.fillRect(xStart, Math.min(yH, yL), xBoxEnd - xStart, Math.max(2, Math.abs(yL - yH)));
+        const lines = [
+          { y: yH, label: `ORH ${orb.orh.toFixed(1)}`, color: '#0369A1', bg: '#E0F2FE', border: '#7DD3FC' },
+          { y: yL, label: `ORL ${orb.orl.toFixed(1)}`, color: '#0E7490', bg: '#CFFAFE', border: '#67E8F9' },
+        ];
+        for (const ln of lines) {
+          if (ln.y < 8 || ln.y > plotHeight - 6) continue;
+          ctx.beginPath();
+          ctx.strokeStyle = ln.color;
+          ctx.globalAlpha = 0.72;
+          ctx.lineWidth = 1.15;
+          ctx.setLineDash([5, 3]);
+          ctx.moveTo(xStart, ln.y);
+          ctx.lineTo(plotWidth, ln.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.globalAlpha = 1;
+          ctx.font = '600 9px "JetBrains Mono", monospace';
+          const tw = ctx.measureText(ln.label).width;
+          drawPill(ln.label, plotWidth - tw - 22, reserveRightY(ln.y + 4), ln.bg, ln.color, ln.border);
+        }
+      }
+    }
+
+    // Helper: hex to soft rgba tint
+    const hexToRgba = (hex: string, alpha: number) => {
+      const clean = hex.replace('#', '');
+      if (clean.length !== 6) return `rgba(83, 103, 245, ${alpha})`;
+      const r = parseInt(clean.slice(0, 2), 16);
+      const g = parseInt(clean.slice(2, 4), 16);
+      const b = parseInt(clean.slice(4, 6), 16);
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    };
+
+    // Helper: draw smooth quadratic spline through ordered screen points
+    const traceSmoothCurve = (pts: Array<{ x: number; y: number }>) => {
+      if (pts.length < 2) return;
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      if (pts.length === 2) {
+        ctx.lineTo(pts[1].x, pts[1].y);
+      } else {
+        for (let i = 1; i < pts.length - 1; i++) {
+          const midX = (pts[i].x + pts[i + 1].x) / 2;
+          const midY = (pts[i].y + pts[i + 1].y) / 2;
+          ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
+        }
+        const last = pts[pts.length - 1];
+        ctx.lineTo(last.x, last.y);
+      }
+      ctx.stroke();
+    };
+
+    // Render User Manual Drawings (Trendline, HLine, Rect, Measure, Multipoint Curve, Text)
+    const renderDrawing = (d: ManualDrawing, isDraft = false, isSelected = false) => {
+      const drawNote = (label: string, x: number, y: number, color: string) => {
+        if (!label.trim()) return;
+        ctx.font = '600 11px "Inter", system-ui, sans-serif';
+        drawPill(label, x, y, '#FFFFFF', color, color);
+      };
+
+      if (d.tool === 'text') {
+        const tx = timeToX(chart, d.p1.time);
+        const ty = series.priceToCoordinate(d.p1.price);
+        if (tx === null || ty === null) return;
+        const label = d.text?.trim() || 'Note';
+        ctx.font = '600 11px "Inter", system-ui, sans-serif';
+        drawPill(label, tx, ty, isSelected ? hexToRgba(d.color, 0.14) : '#FFFFFF', d.color, d.color);
+        if (isSelected) {
+          ctx.fillStyle = d.color;
+          ctx.beginPath();
+          ctx.arc(tx, ty, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        return;
+      }
+
+      if (d.tool === 'curve') {
+        const rawPts = d.points && d.points.length > 0 ? d.points : d.p2 ? [d.p1, d.p2] : [d.p1];
+        const screenPts: Array<{ x: number; y: number }> = [];
+        for (const p of rawPts) {
+          const px = timeToX(chart, p.time);
+          const py = series.priceToCoordinate(p.price);
+          if (px !== null && py !== null) screenPts.push({ x: px, y: py });
+        }
+        if (screenPts.length === 0) return;
+        if (screenPts.length >= 2) {
+          if (isSelected) {
+            ctx.strokeStyle = hexToRgba(d.color, 0.25);
+            ctx.lineWidth = 7;
+            traceSmoothCurve(screenPts);
+          }
+          ctx.strokeStyle = d.color;
+          ctx.lineWidth = isDraft ? 1.8 : isSelected ? 2.6 : 2.1;
+          ctx.setLineDash(isDraft ? [5, 3] : []);
+          traceSmoothCurve(screenPts);
+          ctx.setLineDash([]);
+        }
+        if (isDraft || isSelected) {
+          for (const sp of screenPts) {
+            ctx.fillStyle = '#FFFFFF';
+            ctx.strokeStyle = d.color;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(sp.x, sp.y, isSelected ? 4 : 3.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+        if (d.text) {
+          const mid = screenPts[Math.floor(screenPts.length / 2)];
+          drawNote(d.text, mid.x - 10, mid.y - 8, d.color);
+        }
+        return;
+      }
+
       const y1 = series.priceToCoordinate(d.p1.price);
       if (y1 === null) return;
 
       if (d.tool === 'hline') {
+        if (isSelected) {
+          ctx.strokeStyle = hexToRgba(d.color, 0.22);
+          ctx.lineWidth = 7;
+          ctx.beginPath();
+          ctx.moveTo(0, y1);
+          ctx.lineTo(plotWidth, y1);
+          ctx.stroke();
+        }
         ctx.beginPath();
         ctx.strokeStyle = d.color;
-        ctx.lineWidth = isDraft ? 1.2 : 1.5;
+        ctx.lineWidth = isSelected ? 2.2 : isDraft ? 1.2 : 1.6;
         ctx.moveTo(0, y1);
         ctx.lineTo(plotWidth, y1);
         ctx.stroke();
 
-        const tag = d.p1.price.toFixed(2);
+        const tag = d.text ? `${d.text} · ${d.p1.price.toFixed(2)}` : d.p1.price.toFixed(2);
         ctx.font = '600 10px "JetBrains Mono", monospace';
         const tw = ctx.measureText(tag).width;
         ctx.fillStyle = d.color;
-        ctx.fillRect(plotWidth - tw - 10, y1 - 8, tw + 10, 16);
+        ctx.fillRect(plotWidth - tw - 12, y1 - 9, tw + 12, 18);
         ctx.fillStyle = '#FFFFFF';
-        ctx.fillText(tag, plotWidth - tw - 5, y1 + 3);
+        ctx.fillText(tag, plotWidth - tw - 6, y1 + 3.5);
         return;
       }
 
@@ -1175,27 +1841,127 @@ export function GrowwTerminal({
       if (x1 === null || x2 === null || y2 === null) return;
 
       if (d.tool === 'trendline') {
+        if (isSelected) {
+          ctx.strokeStyle = hexToRgba(d.color, 0.24);
+          ctx.lineWidth = 7;
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+        }
         ctx.beginPath();
         ctx.strokeStyle = d.color;
-        ctx.lineWidth = isDraft ? 1.4 : 1.8;
+        ctx.lineWidth = isSelected ? 2.4 : isDraft ? 1.4 : 1.9;
         ctx.moveTo(x1, y1);
         ctx.lineTo(x2, y2);
         ctx.stroke();
         ctx.fillStyle = d.color;
         ctx.beginPath();
-        ctx.arc(x1, y1, 3, 0, Math.PI * 2);
-        ctx.arc(x2, y2, 3, 0, Math.PI * 2);
+        ctx.arc(x1, y1, isSelected ? 4.2 : 3, 0, Math.PI * 2);
+        ctx.arc(x2, y2, isSelected ? 4.2 : 3, 0, Math.PI * 2);
         ctx.fill();
+        if (d.text) drawNote(d.text, (x1 + x2) / 2, (y1 + y2) / 2 - 8, d.color);
       } else if (d.tool === 'rect') {
         const rx = Math.min(x1, x2);
         const ry = Math.min(y1, y2);
         const rw = Math.max(4, Math.abs(x2 - x1));
         const rh = Math.max(4, Math.abs(y2 - y1));
-        ctx.fillStyle = 'rgba(83, 103, 245, 0.14)';
+        ctx.fillStyle = hexToRgba(d.color, isSelected ? 0.2 : 0.12);
         ctx.fillRect(rx, ry, rw, rh);
-        ctx.strokeStyle = '#5367F5';
-        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = d.color;
+        ctx.lineWidth = isSelected ? 2.1 : 1.3;
         ctx.strokeRect(rx, ry, rw, rh);
+        if (d.text) drawNote(d.text, rx + 6, ry + 18, d.color);
+      } else if (d.tool === 'frvp') {
+        const minT = Math.min(d.p1.time, d.p2.time);
+        const maxT = Math.max(d.p1.time, d.p2.time);
+        const xLeft = Math.min(x1, x2);
+        const xRight = Math.max(x1, x2);
+        const boxW = Math.max(12, xRight - xLeft);
+
+        ctx.fillStyle = hexToRgba(d.color, isSelected ? 0.1 : 0.05);
+        ctx.fillRect(xLeft, 0, boxW, plotHeight);
+        ctx.strokeStyle = d.color;
+        ctx.lineWidth = isSelected ? 2 : 1.25;
+        ctx.setLineDash(isDraft ? [4, 3] : []);
+        ctx.beginPath();
+        ctx.moveTo(xLeft, 0);
+        ctx.lineTo(xLeft, plotHeight);
+        ctx.moveTo(xRight, 0);
+        ctx.lineTo(xRight, plotHeight);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (isSelected) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.strokeStyle = d.color;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(x1, y1, 4.5, 0, Math.PI * 2);
+          ctx.arc(x2, y2, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+
+        const slice = st.candles.filter((c) => c.time >= minT && c.time <= maxT);
+        if (slice.length >= 2) {
+          const vp = computeRangeVolumeProfile(slice, 26, 70);
+          if (vp && vp.maxBinVolume > 0) {
+            const maxBarW = Math.min(boxW * 0.72, plotWidth * 0.28);
+            for (const bin of vp.bins) {
+              const yH = series.priceToCoordinate(bin.priceHigh);
+              const yL = series.priceToCoordinate(bin.priceLow);
+              if (yH === null || yL === null) continue;
+              const totalW = (bin.volume / vp.maxBinVolume) * maxBarW;
+              const buyFrac = bin.volume > 0 ? bin.buyVolume / bin.volume : 0.5;
+              const buyW = totalW * buyFrac;
+              const top = Math.min(yH, yL) + 0.5;
+              const h = Math.max(2, Math.abs(yL - yH) - 1);
+              if (bin.isPoc) {
+                ctx.fillStyle = hexToRgba(d.color, 0.7);
+                ctx.fillRect(xLeft, top, totalW, h);
+              } else {
+                const alpha = bin.isValueArea ? 0.36 : 0.15;
+                ctx.fillStyle = `rgba(0, 179, 134, ${alpha})`;
+                ctx.fillRect(xLeft, top, buyW, h);
+                ctx.fillStyle = `rgba(235, 91, 60, ${alpha})`;
+                ctx.fillRect(xLeft + buyW, top, Math.max(0, totalW - buyW), h);
+              }
+            }
+            const yPoc = series.priceToCoordinate(vp.poc);
+            if (yPoc !== null && yPoc > 6 && yPoc < plotHeight - 6) {
+              ctx.strokeStyle = d.color;
+              ctx.lineWidth = 1.8;
+              ctx.beginPath();
+              ctx.moveTo(xLeft, yPoc);
+              ctx.lineTo(xRight, yPoc);
+              ctx.stroke();
+            }
+            const yVah = series.priceToCoordinate(vp.vah);
+            if (yVah !== null && yVah > 6 && yVah < plotHeight - 6) {
+              ctx.strokeStyle = 'rgba(4, 120, 87, 0.75)';
+              ctx.lineWidth = 1.1;
+              ctx.beginPath();
+              ctx.moveTo(xLeft, yVah);
+              ctx.lineTo(xRight, yVah);
+              ctx.stroke();
+            }
+            const yVal = series.priceToCoordinate(vp.val);
+            if (yVal !== null && yVal > 6 && yVal < plotHeight - 6) {
+              ctx.strokeStyle = 'rgba(185, 28, 28, 0.75)';
+              ctx.lineWidth = 1.1;
+              ctx.beginPath();
+              ctx.moveTo(xLeft, yVal);
+              ctx.lineTo(xRight, yVal);
+              ctx.stroke();
+            }
+            const totalBuy = vp.bins.reduce((s, b) => s + b.buyVolume, 0);
+            const buyPct = vp.totalVolume > 0 ? Math.round((totalBuy / vp.totalVolume) * 100) : 50;
+            const label = `${d.text ? `${d.text} · ` : ''}FRVP POC ${vp.poc.toFixed(1)} · B ${buyPct}% / S ${100 - buyPct}%`;
+            ctx.font = '600 10px "JetBrains Mono", monospace';
+            drawPill(label, xLeft + 6, 46, '#FFFFFF', d.color, hexToRgba(d.color, 0.6));
+          }
+        }
       } else if (d.tool === 'measure') {
         const rx = Math.min(x1, x2);
         const ry = Math.min(y1, y2);
@@ -1204,19 +1970,20 @@ export function GrowwTerminal({
         const diff = d.p2.price - d.p1.price;
         const pct = d.p1.price > 0 ? (diff / d.p1.price) * 100 : 0;
         const up = diff >= 0;
-        ctx.fillStyle = up ? 'rgba(0, 179, 134, 0.13)' : 'rgba(235, 91, 60, 0.13)';
+        const baseColor = isSelected ? d.color : up ? '#008B68' : '#C94126';
+        ctx.fillStyle = hexToRgba(baseColor, isSelected ? 0.18 : 0.12);
         ctx.fillRect(rx, ry, rw, rh);
-        ctx.strokeStyle = up ? '#00B386' : '#EB5B3C';
-        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = baseColor;
+        ctx.lineWidth = isSelected ? 2 : 1.25;
         ctx.setLineDash([]);
         ctx.strokeRect(rx, ry, rw, rh);
 
-        const label = `${up ? '+' : ''}${diff.toFixed(2)} (${up ? '+' : ''}${pct.toFixed(2)}%)`;
+        const label = `${d.text ? `${d.text} · ` : ''}${up ? '+' : ''}${diff.toFixed(2)} (${up ? '+' : ''}${pct.toFixed(2)}%)`;
         ctx.font = '600 10px "JetBrains Mono", monospace';
         const tw = ctx.measureText(label).width;
         const lx = rx + rw / 2 - tw / 2;
         const ly = ry + rh / 2 + 4;
-        ctx.fillStyle = up ? '#008B68' : '#C94126';
+        ctx.fillStyle = baseColor;
         ctx.fillRect(lx - 5, ly - 11, tw + 10, 15);
         ctx.fillStyle = '#FFFFFF';
         ctx.fillText(label, lx, ly);
@@ -1224,18 +1991,32 @@ export function GrowwTerminal({
     };
 
     for (const d of st.drawings) {
-      renderDrawing(d, false);
+      renderDrawing(d, false, d.id === st.selectedDrawingId);
     }
-    if (st.draftStart && st.draftCursor && st.activeTool !== 'cursor' && st.activeTool !== 'hline') {
+    if (st.activeTool === 'curve' && st.draftCurvePoints.length > 0) {
+      const previewPts = st.draftCursor ? [...st.draftCurvePoints, st.draftCursor] : st.draftCurvePoints;
+      renderDrawing(
+        {
+          id: 'draft-curve',
+          tool: 'curve',
+          p1: previewPts[0],
+          points: previewPts,
+          color: st.drawColor,
+        },
+        true,
+        false
+      );
+    } else if (st.draftStart && st.draftCursor && st.activeTool !== 'cursor' && st.activeTool !== 'hline' && st.activeTool !== 'text' && st.activeTool !== 'curve') {
       renderDrawing(
         {
           id: 'draft',
           tool: st.activeTool,
           p1: st.draftStart,
           p2: st.draftCursor,
-          color: '#5367F5',
+          color: st.drawColor,
         },
-        true
+        true,
+        false
       );
     }
 
@@ -1420,7 +2201,7 @@ export function GrowwTerminal({
     );
 
     vs.setData(
-      overlays.volume
+      !plainMode && overlays.volume
         ? activeCandles.map((c, idx) => {
             const start = Math.max(0, idx - 19);
             let sum = 0;
@@ -1452,7 +2233,7 @@ export function GrowwTerminal({
     );
 
     e20.setData(
-      overlays.ema20
+      !plainMode && overlays.ema20
         ? activeCandles
             .map((c, idx) => (activeEma20[idx] !== null ? { time: shift(c.time), value: activeEma20[idx]! } : null))
             .filter((x): x is { time: UTCTimestamp; value: number } => x !== null)
@@ -1460,7 +2241,7 @@ export function GrowwTerminal({
     );
 
     e50.setData(
-      overlays.ema50
+      !plainMode && overlays.ema50
         ? activeCandles
             .map((c, idx) => (activeEma50[idx] !== null ? { time: shift(c.time), value: activeEma50[idx]! } : null))
             .filter((x): x is { time: UTCTimestamp; value: number } => x !== null)
@@ -1468,47 +2249,71 @@ export function GrowwTerminal({
     );
 
     vw.setData(
-      overlays.vwap ? activeCandles.map((c, idx) => ({ time: shift(c.time), value: activeVwap[idx] })) : []
+      !plainMode && overlays.vwap ? activeCandles.map((c, idx) => ({ time: shift(c.time), value: activeVwap[idx] })) : []
     );
 
     let markers: SeriesMarker<Time>[] = [];
-    if (selectedInstrument.mode === 'option' && showPatternsOnChart) {
-      markers = optionPatterns.slice(-30).map((p) => ({
-        time: shift(p.time),
-        position: p.bias === 'bullish' ? 'belowBar' : 'aboveBar',
-        color: p.bias === 'bullish' ? '#00B386' : p.bias === 'bearish' ? '#EB5B3C' : '#D97706',
-        shape: p.bias === 'bullish' ? 'arrowUp' : p.bias === 'bearish' ? 'arrowDown' : 'circle',
-        text: p.shortTag,
-        size: 1,
-      }));
-    } else if (selectedInstrument.mode === 'spot') {
-      if (showPatternsOnChart) {
-        markers = spotPatterns
-          .filter((p) => p.bias !== 'neutral')
-          .slice(-24)
-          .map((p) => ({
-            time: shift(p.time),
-            position: p.bias === 'bullish' ? 'belowBar' : 'aboveBar',
-            color: p.bias === 'bullish' ? '#00B386' : '#EB5B3C',
-            shape: p.bias === 'bullish' ? 'arrowUp' : 'arrowDown',
-            text: `${p.shortTag} ${p.bias === 'bullish' ? 'CE' : 'PE'}`,
-            size: 1,
-          }));
-      }
-      if (overlays.signals) {
-        const enabled = new Set(enabledStrategies);
-        const stratMarkers: SeriesMarker<Time>[] = signals
-          .filter((s) => enabled.has(s.strategyId))
-          .slice(-25)
-          .map((s) => ({
-            time: shift(s.time),
-            position: s.direction === 'long' ? 'belowBar' : 'aboveBar',
-            color: s.strategyId === 'vwap_orb' ? '#5367F5' : s.direction === 'long' ? '#008B68' : '#C94126',
+    if (!plainMode) {
+      if (selectedInstrument.mode === 'option' && showPatternsOnChart) {
+        markers = optionPatterns.slice(-24).map((p) => ({
+          time: shift(p.time),
+          position: p.bias === 'bullish' ? 'belowBar' : 'aboveBar',
+          color: p.bias === 'bullish' ? '#00B386' : p.bias === 'bearish' ? '#EB5B3C' : '#D97706',
+          shape: p.bias === 'bullish' ? 'arrowUp' : p.bias === 'bearish' ? 'arrowDown' : 'circle',
+          text: p.shortTag,
+          size: 1,
+        }));
+        if (showTraps) {
+          const optTrapMarkers: SeriesMarker<Time>[] = optionTraps.slice(-10).map((tr) => ({
+            time: shift(tr.time),
+            position: tr.type === 'bear_trap' ? 'belowBar' : 'aboveBar',
+            color: tr.type === 'bear_trap' ? '#0D9488' : '#D97706',
             shape: 'circle',
-            text: s.strategyId === 'vwap_orb' ? 'OR' : s.strategyId === 'order_blocks' ? 'OB' : 'SN',
+            text: tr.shortTag,
             size: 1,
           }));
-        markers = [...markers, ...stratMarkers];
+          markers = [...markers, ...optTrapMarkers];
+        }
+      } else if (selectedInstrument.mode === 'spot') {
+        if (showPatternsOnChart) {
+          markers = spotPatterns
+            .filter((p) => p.bias !== 'neutral')
+            .slice(-18)
+            .map((p) => ({
+              time: shift(p.time),
+              position: p.bias === 'bullish' ? 'belowBar' : 'aboveBar',
+              color: p.bias === 'bullish' ? '#00B386' : '#EB5B3C',
+              shape: p.bias === 'bullish' ? 'arrowUp' : 'arrowDown',
+              text: `${p.shortTag} ${p.bias === 'bullish' ? 'CE' : 'PE'}`,
+              size: 1,
+            }));
+        }
+        if (showTraps) {
+          const trapMarkers: SeriesMarker<Time>[] = spotTraps.slice(-14).map((tr) => ({
+            time: shift(tr.time),
+            position: tr.type === 'bear_trap' ? 'belowBar' : 'aboveBar',
+            color: tr.type === 'bear_trap' ? '#0D9488' : '#D97706',
+            shape: 'circle',
+            text: tr.shortTag,
+            size: 1,
+          }));
+          markers = [...markers, ...trapMarkers];
+        }
+        if (overlays.signals) {
+          const enabled = new Set(enabledStrategies);
+          const stratMarkers: SeriesMarker<Time>[] = signals
+            .filter((s) => enabled.has(s.strategyId))
+            .slice(-20)
+            .map((s) => ({
+              time: shift(s.time),
+              position: s.direction === 'long' ? 'belowBar' : 'aboveBar',
+              color: s.strategyId === 'vwap_orb' ? '#5367F5' : s.direction === 'long' ? '#008B68' : '#C94126',
+              shape: 'circle',
+              text: s.strategyId === 'vwap_orb' ? 'OR' : s.strategyId === 'order_blocks' ? 'OB' : 'SN',
+              size: 1,
+            }));
+          markers = [...markers, ...stratMarkers];
+        }
       }
     }
     markers.sort((a, b) => Number(a.time) - Number(b.time));
@@ -1539,9 +2344,13 @@ export function GrowwTerminal({
     signals,
     enabledStrategies,
     optionPatterns,
+    optionTraps,
     spotPatterns,
+    spotTraps,
     showPatternsOnChart,
+    showTraps,
     overlays,
+    plainMode,
     selectedInstrument.mode,
     selectedInstrument.strike,
     selectedInstrument.type,
@@ -1563,7 +2372,7 @@ export function GrowwTerminal({
     }
     for (const line of squarePriceLinesRef.current) series.removePriceLine(line);
     squarePriceLinesRef.current = [];
-    if (showSnipperOptionMark) {
+    if (!plainMode && showSnipperOptionMark) {
       snipperPriceLineRef.current = series.createPriceLine({
         price: trackedSnipper?.sniper ?? 0,
         color: '#4F46E5',
@@ -1590,11 +2399,11 @@ export function GrowwTerminal({
       squarePriceLinesRef.current = [];
       snipperPriceLineRef.current = null;
     };
-  }, [chartMode, showSnipperOptionMark, trackedSnipper?.sniper, trackedSnipper?.potential, squareLevels?.target1, squareLevels?.target2, squareLevels?.stop1, squareLevels?.stop2, snipperDateTag, selectedInstrument.type]);
+  }, [chartMode, plainMode, showSnipperOptionMark, trackedSnipper?.sniper, trackedSnipper?.potential, squareLevels?.target1, squareLevels?.target2, squareLevels?.stop1, squareLevels?.stop2, snipperDateTag, selectedInstrument.type]);
 
   useEffect(() => {
     if (chartMode === 'engine') requestAnimationFrame(drawOverlays);
-  }, [highlightedDayKey, overlays, activeDailyLevels, focusedSignal, focusedTrade, chartMode, showMsr, drawings, draftStart, draftCursor, fundflowLines, showFrvp, frvpRange]);
+  }, [highlightedDayKey, overlays, plainMode, activeDailyLevels, focusedSignal, focusedTrade, chartMode, showMsr, drawings, selectedDrawingId, draftStart, draftCursor, draftCurvePoints, drawColor, fundflowLines, showFrvp, showSvp, showOrb, openingRange, showSnipperLines, sessionProfiles, fvgZones, frvpRange]);
 
   useEffect(() => {
     if (chartMode !== 'engine' || !chartRef.current || spotCandles.length === 0) return;
@@ -1692,11 +2501,24 @@ export function GrowwTerminal({
     if (!pt) return;
 
     if (activeTool === 'hline') {
-      persistDrawings([
-        ...drawings,
-        { id: `dr-${Date.now()}`, tool: 'hline', p1: pt, color: '#5367F5' },
-      ]);
+      const created: ManualDrawing = { id: `dr-${Date.now()}`, tool: 'hline', p1: pt, color: drawColor };
+      persistDrawings([...drawings, created]);
+      setSelectedDrawingId(created.id);
       setActiveTool('cursor');
+      return;
+    }
+
+    if (activeTool === 'text') {
+      const created: ManualDrawing = { id: `dr-${Date.now()}`, tool: 'text', p1: pt, color: drawColor, text: 'Note' };
+      persistDrawings([...drawings, created]);
+      setSelectedDrawingId(created.id);
+      setActiveTool('cursor');
+      return;
+    }
+
+    if (activeTool === 'curve') {
+      setDraftCurvePoints((prev) => [...prev, pt]);
+      setDraftCursor(pt);
       return;
     }
 
@@ -1704,10 +2526,9 @@ export function GrowwTerminal({
       setDraftStart(pt);
       setDraftCursor(pt);
     } else {
-      persistDrawings([
-        ...drawings,
-        { id: `dr-${Date.now()}`, tool: activeTool, p1: draftStart, p2: pt, color: '#5367F5' },
-      ]);
+      const created: ManualDrawing = { id: `dr-${Date.now()}`, tool: activeTool, p1: draftStart, p2: pt, color: drawColor };
+      persistDrawings([...drawings, created]);
+      setSelectedDrawingId(created.id);
       setDraftStart(null);
       setDraftCursor(null);
       setActiveTool('cursor');
@@ -1715,10 +2536,190 @@ export function GrowwTerminal({
   };
 
   const handleDrawMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!draftStart || activeTool === 'cursor' || activeTool === 'hline') return;
+    if (activeTool === 'curve' && draftCurvePoints.length > 0) {
+      const pt = getPointFromEvent(e);
+      if (pt) setDraftCursor(pt);
+      return;
+    }
+    if (!draftStart || activeTool === 'cursor' || activeTool === 'hline' || activeTool === 'text') return;
     const pt = getPointFromEvent(e);
     if (pt) setDraftCursor(pt);
   };
+
+  // Hit-test existing drawings + support click-and-move dragging (body move or p1/p2 endpoint resize)
+  const hitTestDrawing = (
+    x: number,
+    y: number
+  ): { drawing: ManualDrawing; mode: 'move' | 'p1' | 'p2' } | null => {
+    const chart = chartRef.current;
+    const series = candleSeriesRef.current;
+    if (!chart || !series || drawings.length === 0) return null;
+
+    const distToSeg = (px: number, py: number, x1: number, y1: number, x2: number, y2: number) => {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+      const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+      return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+    };
+
+    for (let i = drawings.length - 1; i >= 0; i--) {
+      const d = drawings[i];
+      if (d.tool === 'hline') {
+        const y1 = series.priceToCoordinate(d.p1.price);
+        if (y1 !== null && Math.abs(y - y1) <= 9) {
+          return { drawing: d, mode: 'move' };
+        }
+      } else if (d.tool === 'text') {
+        const tx = timeToX(chart, d.p1.time);
+        const ty = series.priceToCoordinate(d.p1.price);
+        if (tx !== null && ty !== null && x >= tx - 10 && x <= tx + 140 && y >= ty - 24 && y <= ty + 12) {
+          return { drawing: d, mode: 'move' };
+        }
+      } else if (d.tool === 'curve') {
+        const pts = d.points && d.points.length > 0 ? d.points : d.p2 ? [d.p1, d.p2] : [d.p1];
+        for (let k = 0; k < pts.length - 1; k++) {
+          const x1 = timeToX(chart, pts[k].time);
+          const y1 = series.priceToCoordinate(pts[k].price);
+          const x2 = timeToX(chart, pts[k + 1].time);
+          const y2 = series.priceToCoordinate(pts[k + 1].price);
+          if (x1 !== null && y1 !== null && x2 !== null && y2 !== null && distToSeg(x, y, x1, y1, x2, y2) <= 10) {
+            return { drawing: d, mode: 'move' };
+          }
+        }
+      } else if (d.p2) {
+        const x1 = timeToX(chart, d.p1.time);
+        const y1 = series.priceToCoordinate(d.p1.price);
+        const x2 = timeToX(chart, d.p2.time);
+        const y2 = series.priceToCoordinate(d.p2.price);
+        if (x1 === null || y1 === null || x2 === null || y2 === null) continue;
+        if (Math.hypot(x - x1, y - y1) <= 11) return { drawing: d, mode: 'p1' };
+        if (Math.hypot(x - x2, y - y2) <= 11) return { drawing: d, mode: 'p2' };
+        if (d.tool === 'trendline') {
+          if (distToSeg(x, y, x1, y1, x2, y2) <= 9) return { drawing: d, mode: 'move' };
+        } else if (d.tool === 'frvp') {
+          const minX = Math.min(x1, x2) - 6;
+          const maxX = Math.max(x1, x2) + 6;
+          if (Math.abs(x - x1) <= 8) return { drawing: d, mode: 'p1' };
+          if (Math.abs(x - x2) <= 8) return { drawing: d, mode: 'p2' };
+          if (x >= minX && x <= maxX) return { drawing: d, mode: 'move' };
+        } else {
+          const minX = Math.min(x1, x2) - 4;
+          const maxX = Math.max(x1, x2) + 4;
+          const minY = Math.min(y1, y2) - 4;
+          const maxY = Math.max(y1, y2) + 4;
+          if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
+            return { drawing: d, mode: 'move' };
+          }
+        }
+      }
+    }
+    return null;
+  };
+
+  const handleSelectDrawingAtPoint = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (activeTool !== 'cursor' || frvpPicking || isDraggingDrawing) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const hit = hitTestDrawing(e.clientX - rect.left, e.clientY - rect.top);
+    setSelectedDrawingId(hit ? hit.drawing.id : null);
+  };
+
+  const handleChartPointerDownCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (activeTool !== 'cursor' || frvpPicking || drawings.length === 0 || e.button !== 0) return;
+    const chart = chartRef.current;
+    const series = candleSeriesRef.current;
+    if (!chart || !series) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const hit = hitTestDrawing(x, y);
+    if (!hit) return;
+    const pt = getPointFromEvent(e);
+    if (!pt) return;
+
+    e.stopPropagation();
+    setSelectedDrawingId(hit.drawing.id);
+    dragStateRef.current = {
+      id: hit.drawing.id,
+      mode: hit.mode,
+      startTime: pt.time,
+      startPrice: pt.price,
+      startX: e.clientX,
+      startY: e.clientY,
+      original: JSON.parse(JSON.stringify(hit.drawing)) as ManualDrawing,
+      moved: false,
+    };
+    setIsDraggingDrawing(true);
+    chart.applyOptions({ handleScroll: { pressedMouseMove: false } });
+  };
+
+  useEffect(() => {
+    if (!isDraggingDrawing) return;
+    const onMove = (e: MouseEvent) => {
+      const ds = dragStateRef.current;
+      const chart = chartRef.current;
+      const series = candleSeriesRef.current;
+      const host = chartContainerRef.current;
+      if (!ds || !chart || !series || !host || activeCandles.length === 0) return;
+      if (Math.hypot(e.clientX - ds.startX, e.clientY - ds.startY) < 2 && !ds.moved) return;
+      ds.moved = true;
+
+      const rect = host.getBoundingClientRect();
+      const price = series.coordinateToPrice(e.clientY - rect.top);
+      const logical = chart.timeScale().coordinateToLogical(e.clientX - rect.left);
+      if (price === null || !Number.isFinite(price)) return;
+      let curTime = ds.startTime;
+      if (logical !== null && Number.isFinite(logical)) {
+        const idx = Math.max(0, Math.min(activeCandles.length - 1, Math.round(logical)));
+        curTime = activeCandles[idx].time;
+      }
+
+      const dPrice = Number((price - ds.startPrice).toFixed(2));
+      const dTime = curTime - ds.startTime;
+      const orig = ds.original;
+
+      const updated: ManualDrawing =
+        ds.mode === 'p1'
+          ? { ...orig, p1: { time: curTime, price: Number(price.toFixed(2)) } }
+          : ds.mode === 'p2' && orig.p2
+          ? { ...orig, p2: { time: curTime, price: Number(price.toFixed(2)) } }
+          : {
+              ...orig,
+              p1: { time: orig.p1.time + dTime, price: Number((orig.p1.price + dPrice).toFixed(2)) },
+              p2: orig.p2
+                ? { time: orig.p2.time + dTime, price: Number((orig.p2.price + dPrice).toFixed(2)) }
+                : undefined,
+              points: orig.points
+                ? orig.points.map((p) => ({
+                    time: p.time + dTime,
+                    price: Number((p.price + dPrice).toFixed(2)),
+                  }))
+                : undefined,
+            };
+
+      saveDrawingsToStorage(drawings.map((d) => (d.id === ds.id ? updated : d)));
+    };
+
+    const onUp = () => {
+      const ds = dragStateRef.current;
+      dragStateRef.current = null;
+      setIsDraggingDrawing(false);
+      chartRef.current?.applyOptions({ handleScroll: { pressedMouseMove: true } });
+      if (ds && ds.moved) {
+        undoStackRef.current = [...undoStackRef.current.slice(-49), drawings.map((d) => (d.id === ds.id ? ds.original : d))];
+        redoStackRef.current = [];
+        setHistoryTick((t) => t + 1);
+      }
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [isDraggingDrawing, activeCandles, drawings]);
 
   const activeBar = hoveredCandle ?? activeCandles[activeCandles.length - 1] ?? null;
   const barDiff = activeBar ? activeBar.close - activeBar.open : 0;
@@ -1794,18 +2795,45 @@ export function GrowwTerminal({
 
   const extraSymbols = (['NIFTY50', 'BANKNIFTY', 'SENSEX', 'INDIAVIX', 'CRUDEOIL', 'GOLD', 'USDINR'] as SymbolId[]).filter((s) => s !== symbol);
 
-  const filteredGuideItems = useMemo(() => {
-    const q = guideQuery.trim().toLowerCase();
-    if (!q) return SIGNAL_GUIDE_ITEMS;
-    return SIGNAL_GUIDE_ITEMS.filter(
-      (item) =>
-        item.tag.toLowerCase().includes(q) ||
-        item.title.toLowerCase().includes(q) ||
-        item.bias.toLowerCase().includes(q) ||
-        item.meaningEn.toLowerCase().includes(q) ||
-        item.meaningTe.toLowerCase().includes(q)
-    );
-  }, [guideQuery]);
+  const handleSelectOptionStrike = useCallback(
+    (strike: number, type: 'CE' | 'PE') => {
+      setSelectedInstrument({ mode: 'option', strike, type });
+      setActivePane(1);
+      setChartMode('engine');
+      lastViewportKeyRef.current = '';
+      window.setTimeout(() => {
+        const c = chartContainerRef.current;
+        if (chartRef.current && c && c.clientWidth > 0 && c.clientHeight > 0) {
+          chartRef.current.applyOptions({ width: c.clientWidth, height: c.clientHeight });
+        }
+        requestAnimationFrame(drawOverlays);
+      }, 90);
+    },
+    []
+  );
+
+  const handleScreenshot = () => {
+    const chartCanvas = chartContainerRef.current?.querySelector('canvas');
+    const overlayCanvas = overlayCanvasRef.current;
+    if (!chartCanvas) return;
+    try {
+      const merged = document.createElement('canvas');
+      merged.width = chartCanvas.width;
+      merged.height = chartCanvas.height;
+      const ctx = merged.getContext('2d');
+      if (!ctx) return;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, merged.width, merged.height);
+      ctx.drawImage(chartCanvas, 0, 0);
+      if (overlayCanvas) ctx.drawImage(overlayCanvas, 0, 0, merged.width, merged.height);
+      const a = document.createElement('a');
+      a.href = merged.toDataURL('image/png');
+      a.download = `${symbol}-${timeframe}-${new Date().toISOString().slice(0, 10)}.png`;
+      a.click();
+    } catch {
+      // ignore export failure
+    }
+  };
 
   const vixRegime = useMemo(() => {
     if (symbol !== 'INDIAVIX') return null;
@@ -2052,10 +3080,15 @@ export function GrowwTerminal({
                   <div className="absolute top-9 left-0 w-56 p-2 bg-white border border-[#ECEDF0] rounded-xl shadow-lg z-50 space-y-1 text-xs">
                     {[
                       { label: '5-Day High / Low', checked: overlays.dailyLevels, toggle: () => onToggleOverlay('dailyLevels') },
+                      { label: 'Opening Range (ORH / ORL)', checked: showOrb, toggle: () => setShowOrb((v) => !v) },
+                      { label: 'SNIPPER H2/H1/L2/L1', checked: showSnipperLines, toggle: () => setShowSnipperLines((v) => !v) },
                       { label: 'Max Pain / S / R', checked: showMsr, toggle: () => setShowMsr((v) => !v) },
                       { label: 'CE/PE Pattern Signals', checked: showPatternsOnChart, toggle: () => setShowPatternsOnChart((v) => !v) },
+                      { label: 'Liquidity Traps (B/S)', checked: showTraps, toggle: () => setShowTraps((v) => !v) },
+                      { label: 'Fair Value Gaps (FVG)', checked: overlays.fvg, toggle: () => onToggleOverlay('fvg') },
                       { label: 'Trend Order Blocks', checked: overlays.orderBlocks, toggle: () => onToggleOverlay('orderBlocks') },
-                      { label: 'Fixed Range Vol Profile', checked: showFrvp, toggle: () => setShowFrvp((v) => !v) },
+                      { label: 'Fixed Range Vol Profile (FRVP)', checked: showFrvp, toggle: () => setShowFrvp((v) => !v) },
+                      { label: 'Session Range Vol Profile (SVP)', checked: showSvp, toggle: () => setShowSvp((v) => !v) },
                       { label: 'RSI (14) + Signal', checked: showRsi, toggle: () => setShowRsi((v) => !v) },
                       { label: 'EMA 20 / 9', checked: overlays.ema20, toggle: () => onToggleOverlay('ema20') },
                       { label: 'EMA 50 / 21', checked: overlays.ema50, toggle: () => onToggleOverlay('ema50') },
@@ -2080,8 +3113,45 @@ export function GrowwTerminal({
 
               <span className="text-[#E5E7EB] hidden lg:inline" aria-hidden="true">|</span>
 
-              {/* Quick Indicator Pills: FRVP, Anchor, RSI */}
-              <div className="hidden lg:flex items-center gap-1">
+              {/* Quick Indicator Pills (reference layout): SNIPPER, FVG, Traps, FRVP, Anchor, SVP, Fund Flow, News */}
+              <div className="hidden lg:flex items-center gap-1 overflow-x-auto no-scrollbar">
+                <button
+                  type="button"
+                  onClick={() => setShowSnipperLines((v) => !v)}
+                  title="Toggle SNIPPER H2 / H1 / Pivot / L2 / L1 lines"
+                  className={`px-2 py-1 text-[11px] font-semibold rounded border cursor-pointer whitespace-nowrap ${
+                    showSnipperLines
+                      ? 'bg-[#EEF2FF] text-[#4338CA] border-[#C7D2FE]'
+                      : 'text-[#667085] border-transparent hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  SNIPPER
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleOverlay('fvg')}
+                  title="Toggle Fair Value Gap (FVG) zones"
+                  className={`px-2 py-1 text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap ${
+                    overlays.fvg ? 'bg-[#ECFDF5] text-[#047857]' : 'text-[#667085] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  FVG
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowTraps((v) => !v)}
+                  title="Toggle Bull/Bear Liquidity Trap markers"
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border cursor-pointer whitespace-nowrap ${
+                    showTraps
+                      ? 'bg-[#FEF2F0] text-[#B91C1C] border-[#FECACA]'
+                      : 'text-[#667085] border-transparent hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <span>Traps</span>
+                  {activeTraps.length > 0 && (
+                    <span className="font-mono text-[10px]">{activeTraps.length}</span>
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={() => setShowFrvp((v) => !v)}
@@ -2106,7 +3176,7 @@ export function GrowwTerminal({
                       }
                     }}
                     title="Click 2 candles to anchor Fixed Range Volume Profile"
-                    className={`px-1.5 py-1 text-[10px] font-medium rounded border cursor-pointer whitespace-nowrap ${
+                    className={`px-1.5 py-1 text-[10px] font-semibold rounded border cursor-pointer whitespace-nowrap inline-flex items-center gap-0.5 ${
                       frvpPicking
                         ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
                         : frvpRange
@@ -2114,20 +3184,130 @@ export function GrowwTerminal({
                         : 'text-[#667085] border-[#ECEDF0] hover:bg-[#F3F4F6]'
                     }`}
                   >
+                    <Crosshair className="w-2.5 h-2.5" />
                     {frvpPicking
                       ? frvpAnchorStart === null
-                        ? 'Click Start'
-                        : 'Click End'
+                        ? 'Start'
+                        : 'End'
                       : frvpRange
-                      ? 'Clear FRVP'
+                      ? 'Clear'
                       : 'Anchor'}
                   </button>
                 )}
                 <button
                   type="button"
+                  onClick={() => setShowSvp((v) => !v)}
+                  title="Toggle Session Range Volume Profile (SVP — per trading day POC, VAH, VAL)"
+                  className={`px-2 py-1 text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap ${
+                    showSvp ? 'bg-[#CCFBF1] text-[#0F766E]' : 'text-[#667085] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  SVP
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowOrb((v) => !v)}
+                  title="Toggle Opening Range High/Low (09:15–09:45 ORB)"
+                  className={`px-2 py-1 text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap ${
+                    showOrb ? 'bg-[#E0F2FE] text-[#0369A1]' : 'text-[#667085] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  ORB
+                </button>
+                {/* One-Click Fundflow Dropdown -> opens 3-chart layout (Index TOP + CE & PE BOTTOM) */}
+                <div className="relative" ref={fundflowMenuRef}>
+                  <button
+                    type="button"
+                    onClick={() => setFundflowMenuOpen((v) => !v)}
+                    title="Select an index to open its 3-chart Fundflow layout (Index top, CE & PE bottom)"
+                    className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border cursor-pointer whitespace-nowrap ${
+                      gridLayout === '3ff'
+                        ? 'bg-[#4338CA] text-white border-[#4338CA]'
+                        : 'bg-[#EEF2FF] text-[#4338CA] border-[#C7D2FE] hover:border-[#6366F1]'
+                    }`}
+                  >
+                    <Layers className="w-3 h-3" />
+                    <span>Fundflow</span>
+                    {recentFundflowStrike ? <span className="font-mono text-[10px]">{recentFundflowStrike}</span> : null}
+                    <ChevronDown className="w-3 h-3 opacity-80" />
+                  </button>
+                  {fundflowMenuOpen && (
+                    <div className="absolute left-0 top-8 w-56 bg-white border border-[#ECEDF0] rounded-xl shadow-xl z-[90] p-1.5 space-y-0.5 text-xs">
+                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[#7C7E8C]">
+                        Fundflow 3-Chart View
+                      </div>
+                      <div className="px-2 pb-1 text-[10px] text-[#98A2B3]">
+                        Index on top · CE & PE below
+                      </div>
+                      {OPTION_SYMBOL_IDS.map((idxSym) => {
+                        const rec = [...snipperRecords]
+                          .filter((r) => r.symbol === idxSym)
+                          .sort((a, b) => a.date.localeCompare(b.date))
+                          .at(-1);
+                        const isCurrent = gridLayout === '3ff' && symbol === idxSym;
+                        return (
+                          <button
+                            key={idxSym}
+                            type="button"
+                            onClick={() => openFundflowThreeChart(idxSym)}
+                            className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between cursor-pointer ${
+                              isCurrent
+                                ? 'bg-[#EEF2FF] text-[#4338CA] font-semibold'
+                                : 'text-[#1E2233] hover:bg-[#F8F9FB]'
+                            }`}
+                          >
+                            <span>{SYMBOL_CATALOG[idxSym].shortName}</span>
+                            <span className="font-mono text-[10px] text-[#667085]">
+                              {rec ? `FF ${rec.fundFlow}` : 'ATM'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      <div className="border-t border-[#F0F1F4] my-1 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFundflowMenuOpen(false);
+                            onNavigateTab('snipper');
+                          }}
+                          className="w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-[#4338CA] hover:bg-[#F8F9FB] cursor-pointer"
+                        >
+                          Open SNIPPER Levels Page →
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('news')}
+                  title="Open Market News & Sentiment Confirmation"
+                  className={`hidden xl:inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border cursor-pointer whitespace-nowrap ${
+                    !newsBadge
+                      ? 'bg-[#F8F9FB] text-[#475467] border-[#E4E7EC]'
+                      : newsBadge.score >= 20
+                      ? 'bg-[#EBFCF7] text-[#008B68] border-[#A7F3D0]'
+                      : newsBadge.score <= -20
+                      ? 'bg-[#FEF2F0] text-[#B91C1C] border-[#FECACA]'
+                      : 'bg-[#F8F9FB] text-[#475467] border-[#E4E7EC]'
+                  }`}
+                >
+                  <Newspaper className="w-3 h-3" />
+                  <span>
+                    {!newsBadge
+                      ? 'News'
+                      : newsBadge.score >= 20
+                      ? 'News Bull'
+                      : newsBadge.score <= -20
+                      ? 'News Bear'
+                      : 'News Neutral'}
+                  </span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowRsi((v) => !v)}
                   title="Toggle RSI (14) Momentum Pane"
-                  className={`flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap ${
+                  className={`hidden 2xl:flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap ${
                     showRsi ? 'bg-[#EEF2FF] text-[#4338CA]' : 'text-[#667085] hover:bg-[#F3F4F6]'
                   }`}
                 >
@@ -2151,54 +3331,135 @@ export function GrowwTerminal({
                 </button>
               )}
 
-              {/* 1 to 4 Multi-Chart Layout Selector (Always Visible) */}
-              <div className="flex items-center p-0.5 bg-[#F8F9FB] border border-[#D0D5DD] rounded-md gap-0.5" title="Show 1, 2 side-by-side, 3, or 4 charts at once">
-                {([
-                  { cnt: 1 as const, label: '1', title: '1 Chart' },
-                  { cnt: 2 as const, label: '2 Side', title: '2 Charts Side-by-Side' },
-                  { cnt: 3 as const, label: '3', title: '3 Charts' },
-                  { cnt: 4 as const, label: '4', title: '4 Charts Grid' },
-                ]).map((opt) => (
-                  <button
-                    key={opt.cnt}
-                    type="button"
-                    title={opt.title}
-                    onClick={() => {
-                      setChartCount(opt.cnt);
-                      if (opt.cnt >= 2 && window.innerWidth < 1440 && rightPanel !== null) {
-                        setRightPanel(null);
-                        setLayoutMode('wide');
-                      }
-                      window.setTimeout(() => {
-                        const c = chartContainerRef.current;
-                        if (chartRef.current && c && c.clientWidth > 0 && c.clientHeight > 0) {
-                          chartRef.current.applyOptions({ width: c.clientWidth, height: c.clientHeight });
-                        }
-                        requestAnimationFrame(drawOverlays);
-                      }, 140);
-                    }}
-                    className={`flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
-                      chartCount === opt.cnt
-                        ? 'bg-[#00B386] text-white shadow-xs'
-                        : 'text-[#44475B] hover:bg-white hover:text-[#1E2233]'
-                    }`}
-                  >
-                    {opt.cnt === 2 ? <Columns2 className="w-3 h-3" /> : opt.cnt === 4 ? <LayoutGrid className="w-3 h-3" /> : null}
-                    <span>{opt.label}</span>
-                  </button>
-                ))}
-              </div>
-
-              {/* Signal Definitions (English + తెలుగు) */}
+              {/* Plain Chart Mode (Eye button) — hides all indicators, lines & markers in one click */}
               <button
                 type="button"
-                onClick={() => setGuideModalOpen(true)}
-                title="Chart Signal Meanings (English + తెలుగు)"
-                className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#4338CA] bg-[#EEF2FF] hover:bg-[#E0E7FF] rounded border border-[#C7D2FE] cursor-pointer whitespace-nowrap shrink-0"
+                onClick={() => {
+                  setPlainMode((v) => !v);
+                  window.setTimeout(() => requestAnimationFrame(drawOverlays), 60);
+                }}
+                title={plainMode ? 'Restore all indicators & markings' : 'Plain candlestick mode (hide all indicators)'}
+                aria-label={plainMode ? 'Show indicators' : 'Plain candlestick mode'}
+                className={`flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  plainMode
+                    ? 'bg-[#1E2233] text-white border-[#1E2233]'
+                    : 'bg-white text-[#44475B] border-[#D0D5DD] hover:border-[#00B386] hover:text-[#008B68]'
+                }`}
               >
-                <HelpCircle className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Guide</span>
+                {plainMode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">Plain</span>
               </button>
+
+              {/* Multi-Chart Layout Dropdown (6 Presets + Right Panel Width) */}
+              <div className="relative" ref={layoutMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setLayoutMenuOpen((v) => !v)}
+                  className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-[#1E2233] bg-[#F8F9FB] border border-[#D0D5DD] hover:border-[#00B386] rounded-md cursor-pointer whitespace-nowrap shrink-0"
+                  title="Choose multi-chart layout & panel width"
+                >
+                  {gridLayout === '2h' ? (
+                    <Columns2 className="w-3.5 h-3.5 text-[#008B68]" />
+                  ) : gridLayout === '2v' ? (
+                    <Rows2 className="w-3.5 h-3.5 text-[#008B68]" />
+                  ) : gridLayout === '3c' ? (
+                    <Columns3 className="w-3.5 h-3.5 text-[#008B68]" />
+                  ) : (
+                    <LayoutGrid className="w-3.5 h-3.5 text-[#008B68]" />
+                  )}
+                  <span>
+                    {gridLayout === '1'
+                      ? '1 Chart'
+                      : gridLayout === '2h'
+                      ? '2 Side'
+                      : gridLayout === '2v'
+                      ? '2 Stack'
+                      : gridLayout === '3'
+                      ? '3 (1+2)'
+                      : gridLayout === '3c'
+                      ? '3 Cols'
+                      : gridLayout === '3ff'
+                      ? 'Fundflow 3'
+                      : '4 Grid'}
+                  </span>
+                  <ChevronDown className="w-3 h-3 text-[#667085]" />
+                </button>
+
+                {layoutMenuOpen && (
+                  <div className="absolute right-0 top-8 w-56 bg-white border border-[#ECEDF0] rounded-xl shadow-xl z-[80] p-1.5 space-y-1 text-xs">
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[#7C7E8C]">
+                      Charts on screen (independent)
+                    </div>
+                    {([
+                      { id: '1' as const, label: '1 Chart (Single)', desc: 'Full canvas' },
+                      { id: '2h' as const, label: '2 Side-by-Side', desc: 'Left | Right' },
+                      { id: '2v' as const, label: '2 Stacked', desc: 'Top / Bottom' },
+                      { id: '3' as const, label: '3 Charts (1+2)', desc: 'Main + 2 right' },
+                      { id: '3c' as const, label: '3 Columns', desc: 'Equal split' },
+                      { id: '3ff' as const, label: 'Fundflow 3 (Top + CE/PE)', desc: 'Index top, options below' },
+                      { id: '4' as const, label: '4 Charts Grid', desc: '2 × 2 matrix' },
+                    ]).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setGridLayout(opt.id);
+                          setActivePane(1);
+                          setLayoutMenuOpen(false);
+                          window.setTimeout(() => {
+                            const c = chartContainerRef.current;
+                            if (chartRef.current && c && c.clientWidth > 0 && c.clientHeight > 0) {
+                              chartRef.current.applyOptions({ width: c.clientWidth, height: c.clientHeight });
+                            }
+                            requestAnimationFrame(drawOverlays);
+                          }, 80);
+                        }}
+                        className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between cursor-pointer ${
+                          gridLayout === opt.id
+                            ? 'bg-[#EBFCF7] text-[#008B68] font-semibold'
+                            : 'text-[#344054] hover:bg-[#F8F9FB]'
+                        }`}
+                      >
+                        <div>
+                          <div>{opt.label}</div>
+                          <div className="text-[10px] font-normal text-[#7C7E8C]">{opt.desc}</div>
+                        </div>
+                        {gridLayout === opt.id && <span className="w-1.5 h-1.5 rounded-full bg-[#008B68]" />}
+                      </button>
+                    ))}
+                    {!fullscreen && (
+                      <>
+                        <div className="border-t border-[#ECEDF0] my-1" />
+                        <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[#7C7E8C]">
+                          Right panel width
+                        </div>
+                        {([
+                          { id: 'standard' as const, label: 'Standard' },
+                          { id: 'split' as const, label: 'Wide Split' },
+                          { id: 'wide' as const, label: 'Hide Panel' },
+                        ]).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              applyLayout(opt.id);
+                              setLayoutMenuOpen(false);
+                            }}
+                            className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between cursor-pointer ${
+                              layoutMode === opt.id
+                                ? 'bg-[#EEF2FF] text-[#4338CA] font-semibold'
+                                : 'text-[#344054] hover:bg-[#F8F9FB]'
+                            }`}
+                          >
+                            <span>{opt.label}</span>
+                            {layoutMode === opt.id && <span className="w-1.5 h-1.5 rounded-full bg-[#4338CA]" />}
+                          </button>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
 
               {!fullscreen && rightPanel === null && (
                 <button
@@ -2210,29 +3471,6 @@ export function GrowwTerminal({
                   <PanelRightOpen className="w-3.5 h-3.5" />
                   <span>Panel</span>
                 </button>
-              )}
-
-              {!fullscreen && (
-                <div className="hidden xl:flex items-center p-0.5 bg-[#F8F9FB] border border-[#ECEDF0] rounded-md">
-                  {([
-                    { id: 'standard' as const, label: 'Standard' },
-                    { id: 'wide' as const, label: 'Wide' },
-                    { id: 'split' as const, label: 'Split' },
-                  ]).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => applyLayout(opt.id)}
-                      className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors cursor-pointer ${
-                        layoutMode === opt.id
-                          ? 'bg-white text-[#008B68] shadow-xs'
-                          : 'text-[#667085] hover:text-[#1E2233]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
               )}
 
               <button
@@ -2247,6 +3485,17 @@ export function GrowwTerminal({
                 <ExternalLink className="w-3 h-3" />
                 {chartMode === 'tradingview' ? 'Engine' : 'TV'}
               </button>
+              {chartMode === 'engine' && (
+                <button
+                  type="button"
+                  onClick={handleScreenshot}
+                  title="Save chart PNG snapshot"
+                  aria-label="Save chart snapshot"
+                  className="p-1.5 text-[#7C7E8C] hover:text-[#1E2233] rounded hover:bg-[#F3F4F6] cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onRefresh}
@@ -2281,7 +3530,7 @@ export function GrowwTerminal({
                     requestAnimationFrame(drawOverlays);
                   }, 120);
                 }}
-                title={fullscreen ? 'Exit Full Screen (Esc)' : 'Full Screen Hide All'}
+                title={fullscreen ? 'Exit Full Screen (F or Esc)' : 'Full Screen Hide All (Press F)'}
                 aria-label={fullscreen ? 'Exit Full Screen' : 'Full Screen Hide All'}
                 className={`flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border cursor-pointer whitespace-nowrap shrink-0 ${
                   fullscreen
@@ -2290,7 +3539,7 @@ export function GrowwTerminal({
                 }`}
               >
                 {fullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                <span>{fullscreen ? 'Exit' : 'Full'}</span>
+                <span>{fullscreen ? 'Exit' : 'Full (F)'}</span>
               </button>
             </div>
           </div>
@@ -2301,11 +3550,14 @@ export function GrowwTerminal({
             {chartMode === 'engine' && !fullscreen && (
               <div className="w-[38px] shrink-0 border-r border-[#ECEDF0] bg-white flex flex-col items-center py-2 gap-1 z-20">
                 {[
-                  { id: 'cursor' as const, title: 'Crosshair / Pan', Icon: MousePointer2 },
+                  { id: 'cursor' as const, title: 'Select / Move / Pan (drag any drawing to move)', Icon: MousePointer2 },
                   { id: 'trendline' as const, title: 'Trendline (click 2 points)', Icon: Slash },
+                  { id: 'curve' as const, title: 'Multipoint Curve (click points, double-click/Enter to finish)', Icon: Spline },
                   { id: 'hline' as const, title: 'Horizontal Line (click price)', Icon: Minus },
                   { id: 'rect' as const, title: 'Zone Rectangle (click 2 corners)', Icon: Square },
+                  { id: 'frvp' as const, title: 'Manual Fixed Range Volume Profile (click start & end candle)', Icon: BarChart3 },
                   { id: 'measure' as const, title: 'Measure Move (click 2 points)', Icon: Ruler },
+                  { id: 'text' as const, title: 'Text Annotation (click chart to add note)', Icon: Type },
                 ].map(({ id, title, Icon }) => {
                   const active = activeTool === id;
                   return (
@@ -2318,10 +3570,11 @@ export function GrowwTerminal({
                         setActiveTool(id);
                         setDraftStart(null);
                         setDraftCursor(null);
+                        setDraftCurvePoints([]);
                       }}
                       className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
                         active
-                          ? 'bg-[#EBFCF7] text-[#008B68]'
+                          ? 'bg-[#EBFCF7] text-[#008B68] ring-1 ring-[#00B386]/40'
                           : 'text-[#44475B] hover:bg-[#F3F4F6]'
                       }`}
                     >
@@ -2332,50 +3585,96 @@ export function GrowwTerminal({
 
                 <div className="w-5 border-t border-[#ECEDF0] my-1" />
 
+                {/* Active Drawing Color Swatch */}
                 <button
                   type="button"
-                  title="Undo last drawing"
-                  aria-label="Undo last drawing"
-                  disabled={drawings.length === 0}
-                  onClick={() => persistDrawings(drawings.slice(0, -1))}
+                  title="Cycle drawing color (or pick color after selecting a drawing)"
+                  onClick={() => {
+                    const idx = DRAW_COLORS.indexOf(drawColor);
+                    const next = DRAW_COLORS[(idx + 1) % DRAW_COLORS.length];
+                    setDrawColor(next);
+                    if (selectedDrawingId) updateSelectedDrawing({ color: next });
+                  }}
+                  className="w-6 h-6 rounded-full border-2 border-white shadow ring-1 ring-[#CBD5E1] cursor-pointer"
+                  style={{ backgroundColor: selectedDrawing?.color ?? drawColor }}
+                />
+
+                <div className="w-5 border-t border-[#ECEDF0] my-1" />
+
+                <button
+                  type="button"
+                  title="Undo (Ctrl+Z)"
+                  aria-label="Undo last drawing action"
+                  disabled={!canUndoDrawing}
+                  onClick={handleUndoDrawing}
                   className="w-7 h-7 rounded-md flex items-center justify-center text-[#44475B] hover:bg-[#F3F4F6] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                 >
                   <Undo2 className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
-                  title="Clear all drawings"
-                  aria-label="Clear all drawings"
+                  title="Redo (Ctrl+Y)"
+                  aria-label="Redo drawing action"
+                  disabled={!canRedoDrawing}
+                  onClick={handleRedoDrawing}
+                  className="w-7 h-7 rounded-md flex items-center justify-center text-[#44475B] hover:bg-[#F3F4F6] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                >
+                  <Redo2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title={selectedDrawingId ? 'Delete selected drawing' : 'Clear all drawings'}
+                  aria-label={selectedDrawingId ? 'Delete selected drawing' : 'Clear all drawings'}
                   disabled={drawings.length === 0}
                   onClick={() => {
-                    persistDrawings([]);
-                    setDraftStart(null);
+                    if (selectedDrawingId) {
+                      deleteSelectedDrawing();
+                    } else {
+                      persistDrawings([]);
+                      setDraftStart(null);
+                      setDraftCurvePoints([]);
+                    }
                   }}
-                  className="w-7 h-7 rounded-md flex items-center justify-center text-[#44475B] hover:bg-[#FEF2F0] hover:text-[#EB5B3C] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                  className={`w-7 h-7 rounded-md flex items-center justify-center cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
+                    selectedDrawingId
+                      ? 'bg-[#FEF2F0] text-[#EB5B3C]'
+                      : 'text-[#44475B] hover:bg-[#FEF2F0] hover:text-[#EB5B3C]'
+                  }`}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               </div>
             )}
 
-            {/* Main Chart Grid (1 to 4 charts at a time) + Synced RSI Sub-Pane */}
+            {/* Main Chart Grid (6 independent multi-chart layouts) + Synced RSI Sub-Pane */}
             <div
               className={`flex-1 min-w-0 min-h-0 bg-[#D0D5DD] grid gap-px ${
-                chartCount === 1
+                gridLayout === '1'
                   ? 'grid-cols-1 grid-rows-1'
-                  : chartCount === 2
+                  : gridLayout === '2h'
                   ? 'grid-cols-2 grid-rows-1'
-                  : chartCount === 3
-                  ? 'grid-cols-2 lg:grid-cols-3 grid-rows-2'
+                  : gridLayout === '2v'
+                  ? 'grid-cols-1 grid-rows-2'
+                  : gridLayout === '3'
+                  ? 'grid-cols-2 grid-rows-2'
+                  : gridLayout === '3c'
+                  ? 'grid-cols-3 grid-rows-1'
+                  : gridLayout === '3ff'
+                  ? 'grid-cols-2 grid-rows-2'
                   : 'grid-cols-2 grid-rows-2'
               }`}
             >
               <div
+                onMouseDown={() => setActivePane(1)}
                 className={`flex flex-col min-w-0 min-h-0 bg-white ${
-                  chartCount === 3 ? 'lg:col-span-2 lg:row-span-2' : ''
-                }`}
+                  gridLayout === '3' ? 'row-span-2' : gridLayout === '3ff' ? 'col-span-2' : ''
+                } ${chartCount > 1 && activePane === 1 ? 'ring-2 ring-inset ring-[#00B386]' : ''}`}
               >
-                <div className="relative flex-1 min-w-0 min-h-0 bg-white">
+                <div
+                  className={`relative flex-1 min-w-0 min-h-0 bg-white ${isDraggingDrawing ? 'cursor-grabbing' : ''}`}
+                  onMouseDownCapture={handleChartPointerDownCapture}
+                  onClick={handleSelectDrawingAtPoint}
+                >
                   {chartMode === 'engine' ? (
                     <>
                       <div ref={chartContainerRef} className="absolute inset-0 w-full h-full" />
@@ -2387,7 +3686,16 @@ export function GrowwTerminal({
                       {/* Transparent click/move layer while drawing tool or FRVP Anchor is active */}
                       {(activeTool !== 'cursor' || frvpPicking) && (
                         <div
-                          onClick={handleDrawClick}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDrawClick(e);
+                          }}
+                          onDoubleClick={(e) => {
+                            if (activeTool === 'curve') {
+                              e.stopPropagation();
+                              commitDraftCurve();
+                            }
+                          }}
                           onMouseMove={handleDrawMove}
                           className="absolute inset-0 z-25 cursor-crosshair"
                           title={
@@ -2395,11 +3703,96 @@ export function GrowwTerminal({
                               ? frvpAnchorStart === null
                                 ? 'Click first bar for FRVP range'
                                 : 'Click second bar to finish FRVP range'
+                              : activeTool === 'curve'
+                              ? 'Click points along the curve — double-click or click Finish'
+                              : activeTool === 'text'
+                              ? 'Click chart to place text note'
                               : draftStart
                               ? 'Click second point to finish drawing'
                               : 'Click chart to place drawing'
                           }
                         />
+                      )}
+
+                      {/* Floating Multipoint Curve Commit Bar */}
+                      {activeTool === 'curve' && draftCurvePoints.length > 0 && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#1E2233] text-white text-xs shadow-lg"
+                        >
+                          <Spline className="w-3.5 h-3.5 text-[#00D09C]" />
+                          <span>Curve: {draftCurvePoints.length} pts</span>
+                          <button
+                            type="button"
+                            disabled={draftCurvePoints.length < 2}
+                            onClick={commitDraftCurve}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00B386] hover:bg-[#009E76] text-white font-semibold cursor-pointer disabled:opacity-40"
+                          >
+                            <Check className="w-3 h-3" />
+                            Finish
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDraftCurvePoints([]);
+                              setDraftCursor(null);
+                              setActiveTool('cursor');
+                            }}
+                            className="px-1.5 py-0.5 rounded hover:bg-white/15 text-[#CBD5E1] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Floating Selected Drawing Inspector (Color · Add/Edit Text · Delete) */}
+                      {selectedDrawing && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute top-12 left-3 z-30 flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-xl bg-white/95 backdrop-blur border border-[#D0D5DD] shadow-lg"
+                        >
+                          <span className="text-[10px] font-bold uppercase tracking-wide text-[#475467]">
+                            {selectedDrawing.tool}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {DRAW_COLORS.map((c) => (
+                              <button
+                                key={c}
+                                type="button"
+                                onClick={() => updateSelectedDrawing({ color: c })}
+                                title={`Change color to ${c}`}
+                                className={`w-4 h-4 rounded-full cursor-pointer transition-transform ${
+                                  selectedDrawing.color === c ? 'ring-2 ring-offset-1 ring-[#1E2233] scale-110' : ''
+                                }`}
+                                style={{ backgroundColor: c }}
+                              />
+                            ))}
+                          </div>
+                          <input
+                            type="text"
+                            value={selectedDrawing.text ?? ''}
+                            onChange={(e) => updateSelectedDrawing({ text: e.target.value })}
+                            placeholder="Add text label..."
+                            className="px-2 py-0.5 text-[11px] border border-[#D0D5DD] rounded-md bg-white focus:outline-none focus:border-[#00B386] w-36"
+                          />
+                          <button
+                            type="button"
+                            onClick={deleteSelectedDrawing}
+                            title="Delete selected drawing"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-[#C94126] bg-[#FEF2F0] hover:bg-[#FEE2E2] rounded-md cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedDrawingId(null)}
+                            aria-label="Close drawing editor"
+                            className="p-0.5 text-[#667085] hover:text-[#1E2233] cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       )}
 
                   {/* Top-Left OHLC + Volume Spike Readout + Clickable Groww SELL / BUY Order Ticket Triggers */}
@@ -2450,48 +3843,17 @@ export function GrowwTerminal({
                         type="button"
                         onClick={() => onRequestModeChange?.(tradingMode === 'live' ? 'paper' : 'live')}
                         title="Click to switch global Paper / Live trading mode"
-                        className={`px-1.5 py-1 rounded text-[9px] font-sans font-bold tracking-wide border cursor-pointer ${
+                        className={`px-2 py-1 rounded text-[10px] font-sans font-bold tracking-wide shadow-xs cursor-pointer ${
                           tradingMode === 'live'
-                            ? 'bg-[#FEF2F0] text-[#C94126] border-[#F8B4AA]'
-                            : 'bg-[#EBFCF7] text-[#008B68] border-[#A7F3D0]'
+                            ? 'bg-[#C94126] text-white'
+                            : 'bg-[#008B68] text-white'
                         }`}
                       >
                         {tradingMode === 'live' ? 'LIVE' : 'PAPER'}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          openOrderTicket(
-                            selectedRow.strike,
-                            selectedInstrument.mode === 'option' ? selectedInstrument.type : 'CE',
-                            'SELL'
-                          )
-                        }
-                        className="px-2.5 py-1 rounded bg-[#EB5B3C] hover:bg-[#D54B2E] text-white text-center leading-tight cursor-pointer transition-colors"
-                      >
-                        <div className="text-[11px] font-semibold">{liveBid.toFixed(2)}</div>
-                        <div className="text-[9px] font-sans opacity-90">SELL</div>
-                      </button>
-                      <span className="text-[10px] text-[#7C7E8C] bg-white/90 px-1 rounded">
-                        {Math.abs(liveAsk - liveBid).toFixed(2)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          openOrderTicket(
-                            selectedRow.strike,
-                            selectedInstrument.mode === 'option' ? selectedInstrument.type : 'CE',
-                            'BUY'
-                          )
-                        }
-                        className="px-2.5 py-1 rounded bg-[#00B386] hover:bg-[#009E76] text-white text-center leading-tight cursor-pointer transition-colors"
-                      >
-                        <div className="text-[11px] font-semibold">{liveAsk.toFixed(2)}</div>
-                        <div className="text-[9px] font-sans opacity-90">BUY</div>
-                      </button>
 
                       {/* Latest Actionable Candle Pattern → CE / PE Strike Quick Action */}
-                      {latestActionable && (
+                      {!plainMode && latestActionable && (
                         <button
                           type="button"
                           onClick={() => setRightPanel('signals')}
@@ -2508,6 +3870,19 @@ export function GrowwTerminal({
                           </span>
                         </button>
                       )}
+
+                      {!plainMode && latestTrap && (
+                        <span
+                          title={latestTrap.description}
+                          className={`px-2 py-1 rounded border text-[10px] font-sans font-bold ${
+                            latestTrap.type === 'bear_trap'
+                              ? 'bg-[#CCFBF1] border-[#5EEAD4] text-[#0F766E]'
+                              : 'bg-[#FEF3C7] border-[#FCD34D] text-[#92400E]'
+                          }`}
+                        >
+                          {latestTrap.shortTag}: {latestTrap.level.toFixed(0)}
+                        </span>
+                      )}
                     </div>
                     )}
                   </div>
@@ -2517,8 +3892,8 @@ export function GrowwTerminal({
                   )}
                 </div>
 
-                {/* Synced RSI (14) + EMA (9) Signal Momentum Sub-Pane */}
-                {chartMode === 'engine' && showRsi && activeCandles.length > 0 && (
+                {/* Synced RSI (14) + EMA (9) Signal Momentum Sub-Pane (Off by default; hidden in Plain mode) */}
+                {chartMode === 'engine' && showRsi && !plainMode && activeCandles.length > 0 && (
                   <RsiSubPane
                     candles={activeCandles}
                     visibleFrom={visibleRange.from}
@@ -2529,26 +3904,86 @@ export function GrowwTerminal({
                 )}
               </div>
 
-              {/* Extra Multi-Chart Panes (2, 3, or 4 charts at a time) */}
+              {/* Extra Independent Multi-Chart Panes (2, 3, or 4 charts at a time with SVP + FRVP) */}
               {chartCount >= 2 && (
                 <MiniChartPane
-                  defaultSymbol={extraSymbols[0]}
-                  defaultTimeframe={timeframe === '1d' ? '15m' : timeframe}
-                  onSelectSymbol={(s) => onSymbolChange(s)}
+                  key={gridLayout === '3ff' ? `ff-ce-${fundflowContracts?.ceKey ?? symbol}` : 'pane-2'}
+                  paneIndex={2}
+                  defaultSymbol={gridLayout === '3ff' ? symbol : extraSymbols[0]}
+                  defaultTimeframe={timeframe === '1d' ? '5m' : timeframe}
+                  contractKey={gridLayout === '3ff' && fundflowContracts?.symbol === symbol ? fundflowContracts.ceKey : undefined}
+                  contractLabel={
+                    gridLayout === '3ff' && fundflowContracts?.symbol === symbol
+                      ? fundflowContracts.ceLabel
+                      : gridLayout === '3ff' && fundflowLoading
+                      ? 'Loading Fundflow CE…'
+                      : undefined
+                  }
+                  badgeText={gridLayout === '3ff' ? 'FF CE' : undefined}
+                  badgeTone="ce"
+                  showMarkings={!plainMode}
+                  showFrvpDefault={false}
+                  showSvpDefault={showSvp}
+                  isActive={activePane === 2}
+                  onFocusPane={() => setActivePane(2)}
+                  onPromoteToMain={
+                    gridLayout === '3ff'
+                      ? undefined
+                      : (sym, tf) => {
+                          onSymbolChange(sym);
+                          onTimeframeChange(tf);
+                          setActivePane(1);
+                        }
+                  }
                 />
               )}
               {chartCount >= 3 && (
                 <MiniChartPane
-                  defaultSymbol={extraSymbols[1]}
-                  defaultTimeframe={timeframe === '1d' ? '15m' : timeframe}
-                  onSelectSymbol={(s) => onSymbolChange(s)}
+                  key={gridLayout === '3ff' ? `ff-pe-${fundflowContracts?.peKey ?? symbol}` : 'pane-3'}
+                  paneIndex={3}
+                  defaultSymbol={gridLayout === '3ff' ? symbol : extraSymbols[1]}
+                  defaultTimeframe={timeframe === '1d' ? '5m' : timeframe}
+                  contractKey={gridLayout === '3ff' && fundflowContracts?.symbol === symbol ? fundflowContracts.peKey : undefined}
+                  contractLabel={
+                    gridLayout === '3ff' && fundflowContracts?.symbol === symbol
+                      ? fundflowContracts.peLabel
+                      : gridLayout === '3ff' && fundflowLoading
+                      ? 'Loading Fundflow PE…'
+                      : undefined
+                  }
+                  badgeText={gridLayout === '3ff' ? 'FF PE' : undefined}
+                  badgeTone="pe"
+                  showMarkings={!plainMode}
+                  showFrvpDefault={false}
+                  showSvpDefault={showSvp}
+                  isActive={activePane === 3}
+                  onFocusPane={() => setActivePane(3)}
+                  onPromoteToMain={
+                    gridLayout === '3ff'
+                      ? undefined
+                      : (sym, tf) => {
+                          onSymbolChange(sym);
+                          onTimeframeChange(tf);
+                          setActivePane(1);
+                        }
+                  }
                 />
               )}
               {chartCount >= 4 && (
                 <MiniChartPane
+                  paneIndex={4}
                   defaultSymbol={extraSymbols[2]}
                   defaultTimeframe={timeframe === '1d' ? '15m' : timeframe}
-                  onSelectSymbol={(s) => onSymbolChange(s)}
+                  showMarkings={!plainMode}
+                  showFrvpDefault={false}
+                  showSvpDefault={showSvp}
+                  isActive={activePane === 4}
+                  onFocusPane={() => setActivePane(4)}
+                  onPromoteToMain={(sym, tf) => {
+                    onSymbolChange(sym);
+                    onTimeframeChange(tf);
+                    setActivePane(1);
+                  }}
                 />
               )}
             </div>
@@ -2591,7 +4026,7 @@ export function GrowwTerminal({
             </div>
             <div className="flex items-center gap-3 text-[#44475B]">
               <span>{istClock}</span>
-              <span className="hidden sm:inline text-[#7C7E8C]">3s quotes · 5s opt</span>
+              <span className="hidden sm:inline text-[#7C7E8C]">1.5s quotes · 1.5s opt</span>
             </div>
           </div>
           )}
@@ -2600,9 +4035,9 @@ export function GrowwTerminal({
         {/* RIGHT: Unified Dockable Panel with Top Horizontal Tabs — hidden in Fullscreen Hide-All mode */}
         {!fullscreen && rightPanel !== null && (
           <aside className={`${panelWidthClass} shrink-0 bg-white border-l border-[#ECEDF0] flex flex-col transition-all duration-150`}>
-            {/* Unified Horizontal Tab Bar */}
-            <div className="border-b border-[#ECEDF0] bg-[#F8F9FB] px-1.5 pt-1.5 flex items-center justify-between gap-1">
-              <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar min-w-0">
+            {/* Unified Horizontal Tab Bar (Crisp High-Contrast Active Highlight) */}
+            <div className="border-b border-[#ECEDF0] bg-[#F2F4F7] px-1.5 py-1.5 flex items-center justify-between gap-1">
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
                 {([
                   { id: 'chain' as const, label: symbolMeta.hasOptions ? 'Chain' : 'Info', count: 0 },
                   { id: 'signals' as const, label: 'Signals', count: actionableSignals.length },
@@ -2617,17 +4052,17 @@ export function GrowwTerminal({
                       key={tab.id}
                       type="button"
                       onClick={() => setRightPanel(tab.id)}
-                      className={`px-2 py-1.5 text-[11px] font-semibold rounded-t-md border-b-2 whitespace-nowrap cursor-pointer transition-colors flex items-center gap-1 ${
+                      className={`px-2.5 py-1.5 text-[11px] font-bold rounded-md whitespace-nowrap cursor-pointer transition-all flex items-center gap-1 ${
                         active
-                          ? 'bg-white text-[#008B68] border-[#00B386]'
-                          : 'text-[#667085] border-transparent hover:text-[#1E2233] hover:bg-white/60'
+                          ? 'bg-[#008B68] text-white shadow-xs'
+                          : 'bg-white text-[#344054] border border-[#E4E7EC] hover:border-[#00B386] hover:text-[#008B68]'
                       }`}
                     >
                       <span>{tab.label}</span>
                       {tab.count > 0 && (
                         <span
-                          className={`px-1 rounded text-[9px] font-mono tabular-nums ${
-                            active ? 'bg-[#EBFCF7] text-[#008B68]' : 'bg-[#ECEDF0] text-[#44475B]'
+                          className={`px-1.5 py-px rounded text-[9px] font-mono tabular-nums font-bold ${
+                            active ? 'bg-white/25 text-white' : 'bg-[#EEF2FF] text-[#4338CA]'
                           }`}
                         >
                           {tab.count}
@@ -2749,6 +4184,12 @@ export function GrowwTerminal({
                     ))}
                   </select>
                   <div className="flex items-center gap-2 text-xs">
+                    {isLiveOptionChain && chainTickAt > 0 && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#EBFCF7] text-[#008B68] text-[9px] font-mono font-bold">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#00B386] animate-pulse" />
+                        TICK 1.5s
+                      </span>
+                    )}
                     <span className="font-semibold text-[#44475B]">{chain.expiryLabel}</span>
                     <span className="text-[10px] text-[#7C7E8C]">{chain.daysToExpiry} DTE</span>
                   </div>
@@ -2781,6 +4222,40 @@ export function GrowwTerminal({
                     <span className="text-[#7C7E8C] font-mono">({instantLots * activeLotSize})</span>
                   </div>
                 </div>
+
+                {/* Call OI % vs Put OI % Directional Bias Banner */}
+                {(() => {
+                  const totalOiSum = Math.max(1, chain.totalCallOi + chain.totalPutOi);
+                  const callOiPct = Math.round((chain.totalCallOi / totalOiSum) * 100);
+                  const putOiPct = 100 - callOiPct;
+                  const diff = putOiPct - callOiPct;
+                  const biasLabel =
+                    diff >= 4
+                      ? 'Put OI high → Bullish (CE) tilt'
+                      : diff <= -4
+                      ? 'Call OI high → Bearish (PE) tilt'
+                      : 'Balanced OI → Wait for breakout';
+                  return (
+                    <div className="px-3 py-2 border-b border-[#ECEDF0] bg-white space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                        <span className="font-bold text-[#C94126]">
+                          CE OI {callOiPct}% ({formatOiCompact(chain.totalCallOi)})
+                        </span>
+                        <span className="font-sans font-semibold text-[#344054]">PCR {chain.pcr.toFixed(2)}</span>
+                        <span className="font-bold text-[#008B68]">
+                          PE OI {putOiPct}% ({formatOiCompact(chain.totalPutOi)})
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded-full overflow-hidden flex bg-[#F3F4F6]">
+                        <div className="bg-[#EB5B3C] h-full transition-all" style={{ width: `${callOiPct}%` }} />
+                        <div className="bg-[#00B386] h-full transition-all" style={{ width: `${putOiPct}%` }} />
+                      </div>
+                      <div className={`text-[10px] font-semibold ${diff >= 4 ? 'text-[#047857]' : diff <= -4 ? 'text-[#B91C1C]' : 'text-[#667085]'}`}>
+                        {biasLabel}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {instantNotice && (
                   <div
@@ -2815,10 +4290,10 @@ export function GrowwTerminal({
                     <span>Θ</span>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-3 px-3 py-2 border-b border-[#ECEDF0] text-[11px] text-[#7C7E8C] bg-[#F8F9FB]">
-                    <span className="text-left">Call LTP</span>
-                    <span className="text-center font-medium text-[#44475B]">Strike</span>
-                    <span className="text-right">Put LTP</span>
+                  <div className="grid grid-cols-3 px-2.5 py-2 border-b border-[#ECEDF0] text-[10px] font-semibold text-[#667085] bg-[#F8F9FB]">
+                    <span className="text-left">Call LTP · OI</span>
+                    <span className="text-center text-[#1E2233]">Strike · OI Bar</span>
+                    <span className="text-right">OI · Put LTP</span>
                   </div>
                 )}
 
@@ -2868,9 +4343,7 @@ export function GrowwTerminal({
                             <div className="flex items-center justify-between gap-0.5 pl-1">
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setSelectedInstrument({ mode: 'option', strike: row.strike, type: 'CE' })
-                                }
+                                onClick={() => handleSelectOptionStrike(row.strike, 'CE')}
                                 className="text-left cursor-pointer"
                               >
                                 <div className="text-[11px] font-semibold text-[#1E2233]">
@@ -2936,9 +4409,7 @@ export function GrowwTerminal({
                               </div>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setSelectedInstrument({ mode: 'option', strike: row.strike, type: 'PE' })
-                                }
+                                onClick={() => handleSelectOptionStrike(row.strike, 'PE')}
                                 className="text-right cursor-pointer"
                               >
                                 <div className="text-[11px] font-semibold text-[#1E2233]">
@@ -2971,9 +4442,7 @@ export function GrowwTerminal({
                             <div className="flex items-center justify-between gap-1">
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setSelectedInstrument({ mode: 'option', strike: row.strike, type: 'CE' })
-                                }
+                                onClick={() => handleSelectOptionStrike(row.strike, 'CE')}
                                 className="text-left rounded px-1 py-0.5 cursor-pointer"
                               >
                                 <div className="text-xs font-semibold text-[#1E2233]">
@@ -2983,8 +4452,8 @@ export function GrowwTerminal({
                                   <span className={cePct >= 0 ? 'text-[#047857]' : 'text-[#B91C1C]'}>
                                     {cePct >= 0 ? '+' : ''}{cePct.toFixed(1)}%
                                   </span>
-                                  <span className="text-[#667085]" title="Call OI">
-                                    OI {formatOiCompact(row.ce.oi)}
+                                  <span className="text-[#667085]" title="Call OI & % of total strike OI">
+                                    {formatOiCompact(row.ce.oi)} ({Math.round((row.ce.oi / Math.max(1, row.ce.oi + row.pe.oi)) * 100)}%)
                                   </span>
                                 </div>
                               </button>
@@ -3029,7 +4498,7 @@ export function GrowwTerminal({
                               </div>
                             </div>
 
-                            {/* Put LTP + Always-Visible B/S & OI */}
+                            {/* Put LTP + Hover B/S & OI % */}
                             <div className="flex items-center justify-end gap-1">
                               <div className="hidden group-hover:flex items-center gap-0.5 font-sans shrink-0">
                                 <button
@@ -3051,17 +4520,15 @@ export function GrowwTerminal({
                               </div>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setSelectedInstrument({ mode: 'option', strike: row.strike, type: 'PE' })
-                                }
+                                onClick={() => handleSelectOptionStrike(row.strike, 'PE')}
                                 className="text-right rounded px-1 py-0.5 cursor-pointer"
                               >
                                 <div className="text-xs font-semibold text-[#1E2233]">
                                   ₹{row.pe.ltp.toFixed(1)}
                                 </div>
                                 <div className="flex items-center justify-end gap-1 text-[9px]">
-                                  <span className="text-[#667085]" title="Put OI">
-                                    OI {formatOiCompact(row.pe.oi)}
+                                  <span className="text-[#667085]" title="Put OI & % of total strike OI">
+                                    {formatOiCompact(row.pe.oi)} ({Math.round((row.pe.oi / Math.max(1, row.ce.oi + row.pe.oi)) * 100)}%)
                                   </span>
                                   <span className={pePct >= 0 ? 'text-[#047857]' : 'text-[#B91C1C]'}>
                                     {pePct >= 0 ? '+' : ''}{pePct.toFixed(1)}%
@@ -3294,9 +4761,66 @@ export function GrowwTerminal({
               </div>
             )}
 
-            {/* 6. 3 TREND STRATEGIES */}
+            {/* 6. TREND SUMMARY (Volume Profiles FRVP/SVP + 3 Trend Strategies) */}
             {rightPanel === 'strategies' && (
               <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+                {/* Volume Profile Readout: FRVP & Latest Session Range Profile (SVP) */}
+                {(activeFrvpSummary || latestSessionProfile) && (
+                  <div className="p-3 rounded-lg border border-[#E0E7FF] bg-[#F8F9FF] space-y-2.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wide text-[#4338CA]">
+                      Volume Profiles (POC · VAH · VAL)
+                    </div>
+                    {activeFrvpSummary && (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-[#1E2233]">
+                          <span>FRVP {activeFrvpSummary.anchored ? '(Anchored)' : '(Visible)'}</span>
+                          <span className="font-mono text-[10px] text-[#047857]">
+                            Buy {activeFrvpSummary.buyPct}% / Sell {100 - activeFrvpSummary.buyPct}%
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1 text-[10px] font-mono tabular-nums">
+                          <div className="px-1.5 py-1 rounded bg-white border border-[#C7D2FE]">
+                            <div className="text-[#667085] font-sans">POC</div>
+                            <div className="font-bold text-[#4338CA]">{activeFrvpSummary.poc.toFixed(1)}</div>
+                          </div>
+                          <div className="px-1.5 py-1 rounded bg-white border border-[#A7F3D0]">
+                            <div className="text-[#667085] font-sans">VAH</div>
+                            <div className="font-bold text-[#047857]">{activeFrvpSummary.vah.toFixed(1)}</div>
+                          </div>
+                          <div className="px-1.5 py-1 rounded bg-white border border-[#FECACA]">
+                            <div className="text-[#667085] font-sans">VAL</div>
+                            <div className="font-bold text-[#B91C1C]">{activeFrvpSummary.val.toFixed(1)}</div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                    {latestSessionProfile && (
+                      <div className="space-y-1 pt-2 border-t border-[#E0E7FF]">
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-[#1E2233]">
+                          <span>SVP · {latestSessionProfile.shortLabel}</span>
+                          <span className="font-mono text-[10px] text-[#0F766E]">
+                            Buy {latestSessionProfile.buySharePct}% / Sell {100 - latestSessionProfile.buySharePct}%
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1 text-[10px] font-mono tabular-nums">
+                          <div className="px-1.5 py-1 rounded bg-white border border-[#C7D2FE]">
+                            <div className="text-[#667085] font-sans">POC</div>
+                            <div className="font-bold text-[#4338CA]">{latestSessionProfile.poc.toFixed(1)}</div>
+                          </div>
+                          <div className="px-1.5 py-1 rounded bg-white border border-[#A7F3D0]">
+                            <div className="text-[#667085] font-sans">VAH</div>
+                            <div className="font-bold text-[#047857]">{latestSessionProfile.vah.toFixed(1)}</div>
+                          </div>
+                          <div className="px-1.5 py-1 rounded bg-white border border-[#FECACA]">
+                            <div className="text-[#667085] font-sans">VAL</div>
+                            <div className="font-bold text-[#B91C1C]">{latestSessionProfile.val.toFixed(1)}</div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="space-y-2">
                   {TREND_STRATEGY_IDS.map((id) => {
                     const meta = STRATEGY_META[id];
@@ -3359,83 +4883,6 @@ export function GrowwTerminal({
           onToggleGreeks={() => setShowGreeks((v) => !v)}
           onClose={() => setSettingsOpen(false)}
         />
-      )}
-
-      {/* Bilingual Chart Signal Definitions Modal (English + తెలుగు) */}
-      {guideModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-[#1E2233]/40 flex items-center justify-center p-4"
-          onClick={() => setGuideModalOpen(false)}
-        >
-          <div
-            className="w-full max-w-2xl max-h-[82vh] bg-white rounded-2xl border border-[#ECEDF0] shadow-2xl flex flex-col overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-5 py-3.5 border-b border-[#ECEDF0] flex items-center justify-between bg-[#F8F9FB]">
-              <div>
-                <h2 className="text-sm font-bold text-[#1E2233]">
-                  Chart Signal Dictionary · సిగ్నల్ అర్థాలు (English + తెలుగు)
-                </h2>
-                <p className="text-[11px] text-[#667085]">
-                  Hover any Option Chain strike row to reveal instant Buy (B) and Sell (S) buttons.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setGuideModalOpen(false)}
-                aria-label="Close signal guide"
-                className="p-1.5 rounded-lg text-[#667085] hover:bg-[#E5E7EB] hover:text-[#1E2233] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="px-5 py-2.5 border-b border-[#ECEDF0]">
-              <input
-                type="text"
-                value={guideQuery}
-                onChange={(e) => setGuideQuery(e.target.value)}
-                placeholder="Search tag or meaning (e.g. ENG+, Hammer, POC, తెలుగు)..."
-                className="w-full px-3 py-1.5 text-xs rounded-lg border border-[#D0D5DD] focus:outline-none focus:border-[#00B386]"
-              />
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {filteredGuideItems.map((item) => {
-                const badgeClass =
-                  item.bias === 'CE'
-                    ? 'bg-[#EBFCF7] text-[#008B68] border-[#A7F3D0]'
-                    : item.bias === 'PE'
-                    ? 'bg-[#FEF2F0] text-[#C94126] border-[#F8B4AA]'
-                    : item.bias === 'Level'
-                    ? 'bg-[#EEF2FF] text-[#4338CA] border-[#C7D2FE]'
-                    : 'bg-[#FFF5E8] text-[#9A5B00] border-[#FCD34D]';
-                return (
-                  <div
-                    key={item.tag}
-                    className="p-3 rounded-xl border border-[#ECEDF0] bg-white space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold shrink-0 ${badgeClass}`}>
-                          {item.tag}
-                        </span>
-                        <span className="text-xs font-semibold text-[#1E2233] truncate">{item.title}</span>
-                      </div>
-                      <span className="text-[9px] font-bold uppercase text-[#7C7E8C] shrink-0">{item.bias}</span>
-                    </div>
-                    <p className="text-[11px] text-[#44475B] leading-snug">{item.meaningEn}</p>
-                    <p className="text-[11px] text-[#4338CA] leading-snug">{item.meaningTe}</p>
-                    <div className="pt-1 border-t border-[#F2F4F7] space-y-0.5 text-[10px]">
-                      <div className="text-[#008B68] font-medium">Action: {item.actionEn}</div>
-                      <div className="text-[#667085]">{item.actionTe}</div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

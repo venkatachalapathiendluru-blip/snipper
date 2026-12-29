@@ -410,3 +410,175 @@ export function computeRSISignal(rsiValues: Array<number | null>, period = 9): A
   return result;
 }
 
+export interface SessionVolumeProfileResult extends RangeVolumeProfileResult {
+  dateKey: string;
+  shortLabel: string;
+  buySharePct: number;
+}
+
+/**
+ * Session Range Volume Profile (SVP): groups candles by IST trading day and
+ * computes an independent Buy/Sell volume profile (POC, VAH, VAL) for every session.
+ */
+export function computeSessionVolumeProfiles(
+  candles: Candle[],
+  numBins = 22,
+  valueAreaPct = 70,
+  maxSessions = 6
+): SessionVolumeProfileResult[] {
+  if (candles.length === 0) return [];
+
+  const groups = new Map<string, { startIndex: number; endIndex: number }>();
+  for (let i = 0; i < candles.length; i++) {
+    const key = getIstDateKey(candles[i].time);
+    const existing = groups.get(key);
+    if (!existing) {
+      groups.set(key, { startIndex: i, endIndex: i });
+    } else {
+      existing.endIndex = i;
+    }
+  }
+
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const keys = Array.from(groups.keys()).sort().slice(-maxSessions);
+  const out: SessionVolumeProfileResult[] = [];
+
+  for (const dateKey of keys) {
+    const g = groups.get(dateKey)!;
+    if (g.endIndex - g.startIndex < 2) continue;
+    const vp = computeRangeVolumeProfile(candles, g.startIndex, g.endIndex, numBins, valueAreaPct);
+    if (!vp || vp.maxBinVolume <= 0) continue;
+    const [, mm, dd] = dateKey.split('-');
+    const shortLabel = `${Number(dd)} ${months[Number(mm) - 1] ?? ''}`.trim();
+    const totalBuy = vp.bins.reduce((s, b) => s + b.buyVolume, 0);
+    const buySharePct = vp.totalVolume > 0 ? Math.round((totalBuy / vp.totalVolume) * 100) : 50;
+    out.push({
+      ...vp,
+      dateKey,
+      shortLabel,
+      buySharePct,
+    });
+  }
+
+  return out;
+}
+
+export interface FairValueGap {
+  id: string;
+  type: 'bullish' | 'bearish';
+  startIndex: number;
+  endIndex: number;
+  high: number;
+  low: number;
+  mitigated: boolean;
+  mitigatedIndex?: number;
+}
+
+/**
+ * Detects 3-candle Fair Value Gaps (FVG) with live mitigation tracking.
+ * Bullish FVG: candle[i].low > candle[i-2].high
+ * Bearish FVG: candle[i].high < candle[i-2].low
+ */
+export function detectFairValueGaps(candles: Candle[], maxCount = 14): FairValueGap[] {
+  if (candles.length < 4) return [];
+  const gaps: FairValueGap[] = [];
+  for (let i = 2; i < candles.length; i++) {
+    const c0 = candles[i - 2];
+    const c2 = candles[i];
+    const minSize = Math.max(c2.close * 0.00035, 1.5);
+    if (c2.low - c0.high >= minSize) {
+      const low = c0.high;
+      const high = c2.low;
+      let mitigated = false;
+      let mitigatedIndex: number | undefined;
+      for (let j = i + 1; j < candles.length; j++) {
+        if (candles[j].low <= low) {
+          mitigated = true;
+          mitigatedIndex = j;
+          break;
+        }
+      }
+      gaps.push({
+        id: `fvg-bull-${i}`,
+        type: 'bullish',
+        startIndex: i - 1,
+        endIndex: mitigated && mitigatedIndex !== undefined ? mitigatedIndex : candles.length - 1,
+        high,
+        low,
+        mitigated,
+        mitigatedIndex,
+      });
+    } else if (c0.low - c2.high >= minSize) {
+      const high = c0.low;
+      const low = c2.high;
+      let mitigated = false;
+      let mitigatedIndex: number | undefined;
+      for (let j = i + 1; j < candles.length; j++) {
+        if (candles[j].high >= high) {
+          mitigated = true;
+          mitigatedIndex = j;
+          break;
+        }
+      }
+      gaps.push({
+        id: `fvg-bear-${i}`,
+        type: 'bearish',
+        startIndex: i - 1,
+        endIndex: mitigated && mitigatedIndex !== undefined ? mitigatedIndex : candles.length - 1,
+        high,
+        low,
+        mitigated,
+        mitigatedIndex,
+      });
+    }
+  }
+  const active = gaps.filter((g) => !g.mitigated);
+  const recentMitigated = gaps.filter((g) => g.mitigated).slice(-4);
+  return [...recentMitigated, ...active.slice(-maxCount)].sort((a, b) => a.startIndex - b.startIndex);
+}
+
+export interface OpeningRangeLevel {
+  dateKey: string;
+  startIndex: number;
+  endIndex: number;
+  orh: number;
+  orl: number;
+  mid: number;
+  rangePts: number;
+}
+
+/**
+ * Computes the latest IST trading session's Opening Range High / Low (default first 30m: 09:15–09:45).
+ */
+export function computeOpeningRange(candles: Candle[], orbMinutes = 30): OpeningRangeLevel | null {
+  if (candles.length < 2) return null;
+  const latestKey = getIstDateKey(candles[candles.length - 1].time);
+  let startIndex = -1;
+  let endIndex = -1;
+  let orh = -Infinity;
+  let orl = Infinity;
+
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    if (getIstDateKey(c.time) !== latestKey) continue;
+    const mins = getIstMinutesFromOpen(c.time);
+    if (mins >= 0 && mins < orbMinutes) {
+      if (startIndex === -1) startIndex = i;
+      endIndex = i;
+      if (c.high > orh) orh = c.high;
+      if (c.low < orl) orl = c.low;
+    }
+  }
+
+  if (startIndex === -1 || !Number.isFinite(orh) || !Number.isFinite(orl)) return null;
+  return {
+    dateKey: latestKey,
+    startIndex,
+    endIndex,
+    orh: Number(orh.toFixed(2)),
+    orl: Number(orl.toFixed(2)),
+    mid: Number(((orh + orl) / 2).toFixed(2)),
+    rangePts: Number((orh - orl).toFixed(2)),
+  };
+}
+

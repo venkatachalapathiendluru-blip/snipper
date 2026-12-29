@@ -1,19 +1,30 @@
 {
   "config": {
     "mode": "paper",
-    "armed": false,
+    "armed": true,
     "symbols": [
       "NIFTY50",
       "BANKNIFTY"
     ],
     "strategies": [
       "vwap_orb",
+      "hlc_fundflow",
       "sniper"
     ],
     "timeframe": "5m",
     "lots": 1,
     "maxTradesPerDay": 4,
-    "maxDailyLossRs": 5000,
+    "maxDailyLossRs": 3000,
+    "dailyProfitLockRs": 2000,
+    "acceptAllSignals": true,
+    "candleCloseConfirm": true,
+    "slBufferPts": 5,
+    "cooldownBarsAfterSl": 3,
+    "enabledPatterns": [
+      "ENG+",
+      "ENG-",
+      "S-STR"
+    ],
     "maxPremiumPerTradeRs": 25000,
     "breakevenAtOneR": true,
     "entryStartMinutes": 5,
@@ -21,6 +32,9 @@
     "autoSquareOffMinutes": 360,
     "brokeragePerTrade": 60,
     "slippagePoints": 1,
+    "paperCapital": 100000,
+    "paperTestStartDate": "2026-12-28",
+    "paperTestDays": 10,
     "strategyParams": {
       "orbMinutes": 30,
       "orbVolumeMultiplier": 1.1,
@@ -30,8 +44,68 @@
       "sniperRequireEmaFilter": true
     }
   },
-  "positions": [],
+  "positions": [
+    {
+      "id": "sim-d3d62183",
+      "sessionDate": "2026-12-28",
+      "mode": "paper",
+      "symbol": "NIFTY50",
+      "strategyId": "vwap_orb",
+      "strategyName": "VWAP ORB",
+      "direction": "long",
+      "optionType": "CE",
+      "strike": 25300,
+      "tradingSymbol": "NIFTY 25300 CE 29 DEC 26",
+      "instrumentKey": "NSE_FO|63920",
+      "lotSize": 65,
+      "lots": 1,
+      "quantity": 65,
+      "entryTime": 1798471140,
+      "entrySpot": 25314,
+      "currentSpot": 25314,
+      "entryOptionPrice": 99.47,
+      "currentOptionPrice": 99.47,
+      "stopSpot": 25283.56,
+      "initialStopSpot": 25283.56,
+      "targetSpot": 25374.87,
+      "breakevenArmed": false,
+      "status": "open",
+      "grossPnlRs": 0,
+      "brokerageRs": 60,
+      "netPnlRs": -60,
+      "points": 0,
+      "rMultiple": 0,
+      "signalReason": "Opening Range High (25300) breakout above VWAP (25272)",
+      "priceSource": "upstox_live"
+    }
+  ],
   "logs": [
+    {
+      "id": "5d768dec-2331-42d7-90ea-fecf260be8a5",
+      "time": 1798471140,
+      "level": "trade",
+      "symbol": "NIFTY50",
+      "strategyId": "vwap_orb",
+      "message": "PAPER TEST ENTRY · NIFTY 25300 CE 29 DEC 26 ×65 at ₹99.47 (VWAP ORB) · Spot SL 25283.56 / Tgt 25374.87"
+    },
+    {
+      "id": "df301a8b-192a-406d-878d-db4c2e409a5c",
+      "time": 1798471139,
+      "level": "info",
+      "message": "Manual scan completed: Market closed · Scanned latest real candles across 2 indices (10 recent signals ready to review)."
+    },
+    {
+      "id": "486f3adc-2c74-400e-b0b0-89fa10c166db",
+      "time": 1798467881,
+      "level": "info",
+      "message": "10-DAY PAPER TEST STARTED · 10 days from 2026-12-28 · Profit Lock ₹2000 · Max Loss ₹3000."
+    },
+    {
+      "id": "d71cefe8-2a6b-40a8-9396-3a0de5b3d79a",
+      "time": 1798467881,
+      "level": "info",
+      "message": "Updated config: PAPER mode · NIFTY50, BANKNIFTY · VWAP ORB, HLC Flow, Sniper · 5m"
+    },
     {
       "id": "7588fef3-1d96-41db-a51a-7a5dd1a1f47d",
       "time": 1798208871,
@@ -53,6 +127,7 @@
   ],
   "processedSignalIds": [],
   "riskHaltedDate": null,
-  "lastScanAt": 1798208871,
-  "lastScanNote": "Market closed · Scanned latest real candles across 2 indices (8 recent signals ready to review)."
+  "profitLockedDate": null,
+  "lastScanAt": 1798471139,
+  "lastScanNote": "Market closed · Scanned latest real candles across 2 indices (10 recent signals ready to review)."
 }

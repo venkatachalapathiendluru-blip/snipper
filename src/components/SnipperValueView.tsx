@@ -5,9 +5,11 @@ import {
   Link2,
   Plus,
   RefreshCw,
+  RotateCcw,
   Trash2,
   AlertCircle,
   ExternalLink,
+  X,
 } from 'lucide-react';
 import {
   deriveSnipperRecord,
@@ -73,6 +75,16 @@ export function SnipperValueView() {
   const [copiedUri, setCopiedUri] = useState(false);
   const [levelStats, setLevelStats] = useState<SnipperLevelStatsPayload | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<SnipperRecord | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [generatingNext, setGeneratingNext] = useState(false);
+  const [autoMeta, setAutoMeta] = useState<{
+    scheduleIst: string;
+    targetDate: string;
+    allGenerated: boolean;
+    lastMessage: string;
+  } | null>(null);
+  const [restoreNotice, setRestoreNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -120,6 +132,24 @@ export function SnipperValueView() {
 
   useEffect(() => {
     void checkUpstox(false);
+    const recheck = () => {
+      if (document.visibilityState === 'visible') {
+        void checkUpstox(false);
+      }
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'niftydesk.upstoxConnectedAt') {
+        void checkUpstox(true);
+      }
+    };
+    window.addEventListener('focus', recheck);
+    document.addEventListener('visibilitychange', recheck);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('focus', recheck);
+      document.removeEventListener('visibilitychange', recheck);
+      window.removeEventListener('storage', onStorage);
+    };
   }, [checkUpstox]);
 
   useEffect(() => {
@@ -168,6 +198,26 @@ export function SnipperValueView() {
       active = false;
     };
   }, []);
+
+  const refreshAutoStatus = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/snipper/auto-status', { cache: 'no-store' });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        scheduleIst: string;
+        targetDate: string;
+        allGenerated: boolean;
+        lastMessage: string;
+      };
+      setAutoMeta(data);
+    } catch {
+      // ignore transient error
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAutoStatus();
+  }, [refreshAutoStatus]);
 
   const saveRecords = (next: SnipperRecord[]) => {
     setRecords(next);
@@ -220,9 +270,91 @@ export function SnipperValueView() {
     event.currentTarget.reset();
   };
 
-  const removeRecord = (id: string) => {
-    if (records.length <= 1) return;
-    saveRecords(records.filter((r) => r.id !== id));
+  const confirmDeleteRecord = () => {
+    if (!pendingDelete) return;
+    if (records.length <= 1) {
+      setRestoreNotice({ ok: false, text: 'Keep at least one session row saved.' });
+      setPendingDelete(null);
+      return;
+    }
+    saveRecords(records.filter((r) => r.id !== pendingDelete.id));
+    setRestoreNotice({ ok: true, text: `Removed ${dateLabel(pendingDelete.date)} (${SYMBOL_CATALOG[pendingDelete.symbol].shortName}). Use Restore All anytime to recover it.` });
+    setPendingDelete(null);
+  };
+
+  const handleRestoreAll = async () => {
+    setRestoring(true);
+    setRestoreNotice(null);
+    try {
+      const resp = await fetch('/api/snipper/restore-all', { method: 'POST' });
+      const data = (await resp.json()) as { restored?: number; records?: SnipperRecord[]; error?: string };
+      if (!resp.ok || !Array.isArray(data.records)) {
+        setRestoreNotice({ ok: false, text: data.error ?? 'Could not restore backup records.' });
+        return;
+      }
+      const cleaned = data.records.filter((r) => isSnipperTradingDate(r.date));
+      setRecords(cleaned);
+      try {
+        localStorage.setItem(SNIPPER_STORAGE_KEY, JSON.stringify(cleaned));
+      } catch {
+        // ignore quota errors
+      }
+      window.dispatchEvent(new CustomEvent(SNIPPER_RECORD_EVENT, { detail: cleaned }));
+      setRestoreNotice({ ok: true, text: `Restored all ${cleaned.length} saved session records from backup.` });
+    } catch {
+      setRestoreNotice({ ok: false, text: 'Network error while restoring SNIPPER records.' });
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const handleGenerateNext = async () => {
+    setGeneratingNext(true);
+    setRestoreNotice(null);
+    try {
+      const resp = await fetch('/api/snipper/generate-next', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: false }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        targetDate?: string;
+        created?: SnipperRecord[];
+        skipped?: string[];
+        errors?: string[];
+        records?: SnipperRecord[];
+        error?: string;
+      };
+      if (Array.isArray(data.records)) {
+        const cleaned = data.records.filter((r) => isSnipperTradingDate(r.date));
+        setRecords(cleaned);
+        try {
+          localStorage.setItem(SNIPPER_STORAGE_KEY, JSON.stringify(cleaned));
+        } catch {
+          // ignore
+        }
+        window.dispatchEvent(new CustomEvent(SNIPPER_RECORD_EVENT, { detail: cleaned }));
+      }
+      if (!resp.ok || !data.ok) {
+        setRestoreNotice({ ok: false, text: data.error ?? data.errors?.[0] ?? 'Could not generate next-day records.' });
+      } else if ((data.created?.length ?? 0) > 0) {
+        setRestoreNotice({
+          ok: true,
+          text: `Generated ${data.created!.length} record(s) for ${data.targetDate ? dateLabel(data.targetDate) : 'tomorrow'} (round-100 CE/PE strikes).`,
+        });
+      } else {
+        setRestoreNotice({
+          ok: true,
+          text: `Tomorrow’s records (${data.targetDate ? dateLabel(data.targetDate) : 'next session'}) are already saved.`,
+        });
+      }
+      void refreshAutoStatus();
+    } catch {
+      setRestoreNotice({ ok: false, text: 'Network error while generating tomorrow’s SNIPPER records.' });
+    } finally {
+      setGeneratingNext(false);
+    }
   };
 
   const activeRecords = useMemo(
@@ -238,7 +370,7 @@ export function SnipperValueView() {
   const upstoxState: UpstoxVerifyState = verify?.state ?? 'loading';
 
   return (
-    <main className="mx-auto flex w-full max-w-[1280px] flex-1 flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8">
+    <main className="flex w-full flex-1 flex-col gap-5 px-4 py-5 lg:px-6 vfx-fade-in">
       {/* 1. Simple Header */}
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -246,8 +378,14 @@ export function SnipperValueView() {
             SNIPPER Algo Watch
           </h1>
           <p className="mt-1 text-sm text-[#7C7E8C]">
-            Use round-100 strikes for NIFTY (e.g. 25400 CE / 25200 PE). Levels sync directly to the Terminal chart.
+            Use round-100 strikes for NIFTY (e.g. 25400 CE / 25200 PE). Auto-generates tomorrow’s records daily after 8:00 PM IST and syncs to the Terminal chart.
           </p>
+          {autoMeta && (
+            <p className="mt-1 text-[11px] font-medium text-[#008B68]">
+              Auto {autoMeta.scheduleIst} · Next session {dateLabel(autoMeta.targetDate)} ·{' '}
+              {autoMeta.allGenerated ? 'All 3 indices ready' : 'Pending / waiting for EOD closes'}
+            </p>
+          )}
         </div>
 
         {/* Clean Index Segmented Control */}
@@ -351,7 +489,9 @@ export function SnipperValueView() {
           {verify?.canConnect !== false && (
             <a
               href="/api/upstox/connect"
-              target="_top"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Opens Upstox login in a new browser tab"
               className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
                 upstoxState === 'connected'
                   ? 'border border-[#ECEDF0] bg-white text-[#1E2233] hover:bg-[#F8F9FB]'
@@ -485,16 +625,59 @@ export function SnipperValueView() {
         </div>
 
         {section === 'levels' && (
-          <button
-            type="button"
-            onClick={() => setFormOpen((o) => !o)}
-            className="mb-2 inline-flex items-center gap-1.5 rounded-lg bg-[#00B386] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#009E76] cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            {formOpen ? 'Close' : 'Add Day'}
-          </button>
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={generatingNext}
+              onClick={() => void handleGenerateNext()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#00B386]/50 bg-[#ECFDF5] px-3 py-1.5 text-xs font-semibold text-[#007D5E] hover:bg-[#D1FAE5] disabled:opacity-50 cursor-pointer"
+              title="Generate tomorrow's NIFTY, BANKNIFTY, and SENSEX records from today's Upstox close (also runs automatically after 8:00 PM IST)"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${generatingNext ? 'animate-spin' : ''}`} />
+              {generatingNext ? 'Generating…' : 'Generate Next Day'}
+            </button>
+            <button
+              type="button"
+              disabled={restoring}
+              onClick={() => void handleRestoreAll()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4D8E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#1E2233] hover:border-[#00B386] hover:text-[#008B68] disabled:opacity-50 cursor-pointer"
+              title="Restore all saved SNIPPER records from backup"
+            >
+              <RotateCcw className={`w-3.5 h-3.5 ${restoring ? 'animate-spin' : ''}`} />
+              {restoring ? 'Restoring…' : 'Restore All'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFormOpen((o) => !o)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#00B386] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#009E76] cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {formOpen ? 'Close' : 'Add Day'}
+            </button>
+          </div>
         )}
       </div>
+
+      {restoreNotice && (
+        <div
+          role="status"
+          className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2 text-xs font-medium ${
+            restoreNotice.ok
+              ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]'
+              : 'border-[#F6C8BF] bg-[#FEF2F0] text-[#C94126]'
+          }`}
+        >
+          <span>{restoreNotice.text}</span>
+          <button
+            type="button"
+            onClick={() => setRestoreNotice(null)}
+            className="opacity-70 hover:opacity-100 cursor-pointer"
+            aria-label="Dismiss notice"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Primary View: H2 / H1 · L2 / L1 Focus Ladder & Action Plan */}
       {section === 'ladder' && latest && (
@@ -659,7 +842,7 @@ export function SnipperValueView() {
                           <button
                             type="button"
                             aria-label={`Delete ${dateLabel(record.date)}`}
-                            onClick={() => removeRecord(record.id)}
+                            onClick={() => setPendingDelete(record)}
                             className="rounded p-1 text-[#98A0AE] hover:bg-[#FEF2F0] hover:text-[#C94126] cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -672,6 +855,64 @@ export function SnipperValueView() {
               </table>
             </div>
           </section>
+        </div>
+      )}
+
+      {/* Mandatory Delete Confirmation Modal */}
+      {pendingDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1E2233]/45 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="snipper-delete-title"
+          onClick={() => setPendingDelete(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[#F6C8BF] bg-white shadow-xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#F6C8BF] bg-[#FEF2F0] px-5 py-3.5">
+              <h2 id="snipper-delete-title" className="text-sm font-bold text-[#C94126]">
+                Confirm Delete Record
+              </h2>
+              <button
+                type="button"
+                onClick={() => setPendingDelete(null)}
+                className="p-1 text-[#7A271A] hover:bg-white/60 rounded cursor-pointer"
+                aria-label="Cancel delete"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs text-[#344054]">
+              <p className="leading-relaxed">
+                Are you sure you want to delete the saved SNIPPER session for{' '}
+                <strong className="text-[#1E2233]">
+                  {dateLabel(pendingDelete.date)} ({SYMBOL_CATALOG[pendingDelete.symbol].shortName})
+                </strong>{' '}
+                with Fundflow strike <strong className="font-mono">{whole(pendingDelete.fundFlow)}</strong>?
+              </p>
+              <p className="text-[11px] text-[#667085]">
+                Tip: You can recover all backed-up records anytime using the <strong>Restore All</strong> button.
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingDelete(null)}
+                  className="rounded-lg bg-[#F3F4F6] px-4 py-2 text-xs font-medium text-[#475467] hover:bg-[#E5E7EB] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmDeleteRecord}
+                  className="rounded-lg bg-[#C94126] px-4 py-2 text-xs font-semibold text-white hover:bg-[#B3351C] cursor-pointer"
+                >
+                  Yes, Delete Row
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </main>

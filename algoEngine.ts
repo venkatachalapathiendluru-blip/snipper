@@ -996,6 +996,13 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
       brokeragePerTrade: round2(clampNum(body.brokeragePerTrade, 0, 500, state.config.brokeragePerTrade)),
       slippagePoints: round2(clampNum(body.slippagePoints, 0, 10, state.config.slippagePoints)),
       paperCapital: round2(clampNum(body.paperCapital, 10000, 10000000, state.config.paperCapital)),
+      paperTestStartDate:
+        body.paperTestStartDate === null
+          ? null
+          : typeof body.paperTestStartDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.paperTestStartDate)
+          ? body.paperTestStartDate
+          : state.config.paperTestStartDate,
+      paperTestDays: Math.round(clampNum(body.paperTestDays, 1, 90, state.config.paperTestDays ?? 10)),
       strategyParams: {
         orbMinutes: Math.round(clampNum(body.strategyParams?.orbMinutes, 15, 60, state.config.strategyParams.orbMinutes)),
         orbVolumeMultiplier: round2(clampNum(body.strategyParams?.orbVolumeMultiplier, 0.8, 2.5, state.config.strategyParams.orbVolumeMultiplier)),
@@ -1050,6 +1057,10 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
 
     state.config.mode = mode;
     state.config.armed = true;
+    if (mode === 'paper' && !state.config.paperTestStartDate) {
+      state.config.paperTestStartDate = date;
+      state.config.paperTestDays = state.config.paperTestDays || 10;
+    }
     addLog(
       mode === 'live' ? 'risk' : 'info',
       mode === 'live'
@@ -1376,6 +1387,25 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
       `Pruned weak strategies · Active algo strategies: ${valid.map((s) => ALGO_STRATEGY_CATALOG[s].shortName).join(', ')}.`
     );
     saveState();
+    res.json(await buildStatusResponse());
+  });
+
+  app.post('/api/algo/start-paper-test', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as { days?: number };
+    const { open, date } = isRegularMarketWindow();
+    const days = Math.round(clampNum(body.days, 1, 90, 10));
+    state.config.mode = 'paper';
+    state.config.armed = true;
+    state.config.paperTestStartDate = date;
+    state.config.paperTestDays = days;
+    state.riskHaltedDate = null;
+    state.profitLockedDate = null;
+    addLog(
+      'info',
+      `10-DAY PAPER TEST STARTED · ${days} days from ${date} · Profit Lock ₹${state.config.dailyProfitLockRs} · Max Loss ₹${state.config.maxDailyLossRs}.`
+    );
+    saveState();
+    if (open) void runScan(true, false);
     res.json(await buildStatusResponse());
   });
 

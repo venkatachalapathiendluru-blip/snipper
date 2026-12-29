@@ -2,6 +2,7 @@ import type {
   ActionableOptionSignal,
   Candle,
   CandlePatternHit,
+  CandleTrapHit,
   OptionChainSnapshot,
   OptionLeg,
   OptionStrikeRow,
@@ -456,6 +457,78 @@ export function detectCandlePatterns(candles: Candle[]): CandlePatternHit[] {
   }
 
   return hits;
+}
+
+/**
+ * Detects liquidity fakeouts / traps from candle price action:
+ * - Bull Trap (B-TRAP): wick breaks above prior swing high then closes back below with rejection wick.
+ * - Bear Trap (S-TRAP): wick breaks below prior swing low then closes back above with rejection wick.
+ */
+export function detectCandleTraps(candles: Candle[], lookback = 12): CandleTrapHit[] {
+  const traps: CandleTrapHit[] = [];
+  if (candles.length < lookback + 2) return traps;
+
+  let lastBullTrapIdx = -10;
+  let lastBearTrapIdx = -10;
+
+  for (let i = lookback; i < candles.length; i++) {
+    const curr = candles[i];
+    const range = curr.high - curr.low;
+    if (range <= 0) continue;
+
+    let priorHigh = -Infinity;
+    let priorLow = Infinity;
+    for (let j = i - lookback; j < i; j++) {
+      if (candles[j].high > priorHigh) priorHigh = candles[j].high;
+      if (candles[j].low < priorLow) priorLow = candles[j].low;
+    }
+
+    const upperWick = curr.high - Math.max(curr.open, curr.close);
+    const lowerWick = Math.min(curr.open, curr.close) - curr.low;
+
+    // Bull Trap: breaks above prior swing high, closes back below, clear upper rejection wick
+    if (
+      i - lastBullTrapIdx >= 4 &&
+      curr.high > priorHigh &&
+      curr.close < priorHigh &&
+      upperWick / range >= 0.34
+    ) {
+      lastBullTrapIdx = i;
+      traps.push({
+        id: `trap-bull-${i}`,
+        barIndex: i,
+        time: curr.time,
+        type: 'bull_trap',
+        shortTag: 'B-TRAP',
+        level: Number(priorHigh.toFixed(2)),
+        price: Number(curr.high.toFixed(2)),
+        description: `Bull trap above ${priorHigh.toFixed(1)} — breakout failed and closed back inside range (PE caution).`,
+      });
+      continue;
+    }
+
+    // Bear Trap: breaks below prior swing low, closes back above, clear lower rejection wick
+    if (
+      i - lastBearTrapIdx >= 4 &&
+      curr.low < priorLow &&
+      curr.close > priorLow &&
+      lowerWick / range >= 0.34
+    ) {
+      lastBearTrapIdx = i;
+      traps.push({
+        id: `trap-bear-${i}`,
+        barIndex: i,
+        time: curr.time,
+        type: 'bear_trap',
+        shortTag: 'S-TRAP',
+        level: Number(priorLow.toFixed(2)),
+        price: Number(curr.low.toFixed(2)),
+        description: `Bear trap below ${priorLow.toFixed(1)} — breakdown swept stops and closed back above support (CE watch).`,
+      });
+    }
+  }
+
+  return traps;
 }
 
 /**

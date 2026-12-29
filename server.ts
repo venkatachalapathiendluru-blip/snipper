@@ -12,6 +12,8 @@ import {
   DEFAULT_SNIPPER_FORMULA,
   deriveSnipperRecord,
   isSnipperFormulaId,
+  isSnipperTradingDate,
+  nextSnipperTradingDate,
   SNIPPER_FACTOR,
   SNIPPER_FORMULAS,
   SNIPPER_SEED,
@@ -61,6 +63,52 @@ function isSnipperRecord(value: unknown): value is SnipperRecord {
     && numeric.every((number) => typeof number === 'number' && Number.isFinite(number) && number >= 0);
 }
 
+const upstoxSessionPath = path.join(__dirname, 'data', '.upstox-session.json');
+
+function readEnvFileUpstoxToken(): string | undefined {
+  if (!existsSync(envFilePath)) return undefined;
+  try {
+    const content = readFileSync(envFilePath, 'utf8');
+    for (const line of content.split(/\r?\n/)) {
+      const m = line.match(/^\s*(?:export\s+)?UPSTOX_ACCESS_TOKEN\s*=\s*(.+)\s*$/);
+      if (!m) continue;
+      const raw = m[1].trim().replace(/^["']|["']$/g, '');
+      if (raw) return raw;
+    }
+  } catch {
+    // ignore read error
+  }
+  return undefined;
+}
+
+function loadPersistedUpstoxToken(forceReloadFromDisk = false): string | undefined {
+  const fromEnv = process.env.UPSTOX_ACCESS_TOKEN?.trim();
+  if (fromEnv && !forceReloadFromDisk) return fromEnv;
+
+  let diskToken: string | undefined;
+  if (existsSync(upstoxSessionPath)) {
+    try {
+      const raw = JSON.parse(readFileSync(upstoxSessionPath, 'utf8')) as { token?: string };
+      const t = typeof raw.token === 'string' ? raw.token.trim() : '';
+      if (t) diskToken = t;
+    } catch {
+      // ignore corrupt session file
+    }
+  }
+  if (!diskToken) {
+    diskToken = readEnvFileUpstoxToken();
+  }
+  if (diskToken) {
+    process.env.UPSTOX_ACCESS_TOKEN = diskToken;
+    return diskToken;
+  }
+  return fromEnv;
+}
+
+// Always prefer the persisted OAuth token from disk (.upstox-session.json / .env) over
+// any stale UPSTOX_ACCESS_TOKEN baked into the container's parent shell environment.
+loadPersistedUpstoxToken(true);
+
 function persistUpstoxAccessToken(token: string) {
   const existing = existsSync(envFilePath) ? readFileSync(envFilePath, 'utf8') : '';
   const lines = existing.split(/\r?\n/);
@@ -76,6 +124,20 @@ function persistUpstoxAccessToken(token: string) {
   } catch (error) {
     if (existsSync(tempPath)) unlinkSync(tempPath);
     throw error;
+  }
+
+  // Mirror to data/.upstox-session.json so restarts or .env reloads never drop an active session
+  try {
+    mkdirSync(path.dirname(upstoxSessionPath), { recursive: true });
+    const sessionTmp = `${upstoxSessionPath}.${process.pid}.tmp`;
+    writeFileSync(
+      sessionTmp,
+      `${JSON.stringify({ token, savedAt: new Date().toISOString() }, null, 2)}\n`,
+      { encoding: 'utf8', mode: 0o600 }
+    );
+    renameSync(sessionTmp, upstoxSessionPath);
+  } catch {
+    // ignore backup write error if filesystem is restricted
   }
 }
 
@@ -368,24 +430,35 @@ function parseUpstoxRows(rows: Array<[string, number, number, number, number, nu
     );
 }
 
-async function fetchUpstoxJson(url: string, accessToken: string, timeoutMs = 6500): Promise<unknown | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const resp = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${accessToken}`,
-      },
-    });
-    if (!resp.ok) return null;
-    return await resp.json();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+async function fetchUpstoxJson(url: string, accessToken: string, timeoutMs = 8500): Promise<unknown | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+      });
+      if (resp.ok) return await resp.json();
+      if ((resp.status === 429 || resp.status >= 500) && attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        continue;
+      }
+      return null;
+    } catch {
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        continue;
+      }
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  return null;
 }
 
 async function fetchUpstoxSeries(
@@ -1163,6 +1236,27 @@ async function startServer() {
     }
   });
 
+  app.post('/api/snipper/restore-all', (_req: Request, res: Response) => {
+    const backupPath = path.join(__dirname, 'data', 'snipper-records.backup.json');
+    let restored: SnipperRecord[] = [];
+    try {
+      if (existsSync(backupPath)) {
+        const parsed = JSON.parse(readFileSync(backupPath, 'utf8')) as unknown;
+        if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isSnipperRecord)) {
+          restored = parsed;
+        }
+      }
+      if (restored.length === 0) {
+        restored = [...SNIPPER_SEED];
+      }
+      writeSnipperDatabase(restored);
+      snipperRecords = restored;
+      res.json({ restored: restored.length, records: restored });
+    } catch {
+      res.status(500).json({ error: 'Could not restore SNIPPER backup records.' });
+    }
+  });
+
   app.post('/api/snipper/backfill-december', (_req: Request, res: Response) => {
     const records = snipperRecords.filter((record) => record.date >= '2026-12-01' && record.date <= '2026-12-31');
     res.json({
@@ -1172,6 +1266,632 @@ async function startServer() {
       records: snipperRecords,
       source: 'saved-exchange-history',
     });
+  });
+
+  // Auto-generate tomorrow's SNIPPER records after 20:00 IST (8:00 PM IST) using Upstox EOD closes
+  const SNIPPER_AUTO_HOUR_IST = 20;
+  const SNIPPER_AUTO_SYMBOLS: SymbolId[] = ['NIFTY50', 'BANKNIFTY', 'SENSEX'];
+  const getIstHourMinute = (ms = Date.now()): { date: string; hour: number; minute: number; minutesOfDay: number } => {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date(ms));
+    const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+    const hour = Number(pick('hour')) % 24;
+    const minute = Number(pick('minute'));
+    return {
+      date: `${pick('year')}-${pick('month')}-${pick('day')}`,
+      hour,
+      minute,
+      minutesOfDay: hour * 60 + minute,
+    };
+  };
+
+  const resolveLatestCompletedTradingDate = (): string => {
+    const now = getIstHourMinute();
+    if (isSnipperTradingDate(now.date) && now.minutesOfDay >= 15 * 60 + 35) {
+      return now.date;
+    }
+    let cursor = now.date;
+    for (let i = 0; i < 15; i++) {
+      const prev = new Date(Date.parse(`${cursor}T00:00:00.000Z`) - 86400000).toISOString().slice(0, 10);
+      if (isSnipperTradingDate(prev)) return prev;
+      cursor = prev;
+    }
+    return now.date;
+  };
+
+  const computeRoundHundredStrikes = (symbol: SymbolId, close: number): { fundFlow: number; ceStrike: number; peStrike: number } => {
+    if (symbol === 'NIFTY50') {
+      const fundFlow = Math.round(close / 50) * 50;
+      if (fundFlow % 100 === 0) {
+        return { fundFlow, ceStrike: fundFlow + 100, peStrike: fundFlow - 100 };
+      }
+      return { fundFlow, ceStrike: fundFlow + 50, peStrike: fundFlow - 50 };
+    }
+    const fundFlow = Math.round(close / 100) * 100;
+    return { fundFlow, ceStrike: fundFlow + 100, peStrike: fundFlow - 100 };
+  };
+
+  const upstoxJsonWithStatus = async <T>(
+    token: string,
+    route: string,
+    timeoutMs = 12000
+  ): Promise<{ ok: boolean; status: number; data: T | null; error?: string }> => {
+    let lastStatus = 0;
+    let lastError = 'Network timeout';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const resp = await fetch(`https://api.upstox.com/${route}`, {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        lastStatus = resp.status;
+        if (!resp.ok) {
+          lastError = `HTTP ${resp.status}`;
+          if ((resp.status === 429 || resp.status >= 500) && attempt === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            continue;
+          }
+          return { ok: false, status: resp.status, data: null, error: lastError };
+        }
+        const json = (await resp.json()) as { status?: string; data?: T };
+        if (json.status === 'success' && json.data) {
+          return { ok: true, status: resp.status, data: json.data };
+        }
+        return { ok: false, status: resp.status, data: null, error: `Unexpected status: ${json.status ?? 'empty'}` };
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : 'Request failed';
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          continue;
+        }
+      }
+    }
+    return { ok: false, status: lastStatus, data: null, error: lastError };
+  };
+
+  const fetchDayOhlcForDate = async (
+    token: string,
+    instrumentKey: string,
+    inputDate: string,
+    allowQuoteFallback = false
+  ): Promise<{ high: number; low: number; close: number; source: string } | null> => {
+    const enc = encodeURIComponent(instrumentKey);
+    const pickDayRow = (candles?: Array<[string, number, number, number, number, number]>) => {
+      if (!Array.isArray(candles)) return null;
+      const row = candles.find((r) => getIstDateKey(Date.parse(r[0]) / 1000) === inputDate);
+      if (!row) return null;
+      const [, , high, low, close] = row;
+      if (Number.isFinite(high) && Number.isFinite(low) && Number.isFinite(close) && close > 0 && high >= low) {
+        return { high: Number(high.toFixed(2)), low: Number(low.toFixed(2)), close: Number(close.toFixed(2)) };
+      }
+      return null;
+    };
+
+    const v3 = await upstoxJsonWithStatus<{ candles?: Array<[string, number, number, number, number, number]> }>(
+      token,
+      `v3/historical-candle/${enc}/days/1/${inputDate}/${inputDate}`,
+      9000
+    );
+    const v3Row = pickDayRow(v3.data?.candles);
+    if (v3Row) return { ...v3Row, source: 'upstox_daily_v3' };
+
+    const v2 = await upstoxJsonWithStatus<{ candles?: Array<[string, number, number, number, number, number]> }>(
+      token,
+      `v2/historical-candle/${enc}/day/${inputDate}/${inputDate}`,
+      9000
+    );
+    const v2Row = pickDayRow(v2.data?.candles);
+    if (v2Row) return { ...v2Row, source: 'upstox_daily_v2' };
+
+    // After market close on today's session, official market-quote OHLC matches the exact closing print
+    // even before Upstox publishes the historical days/1 candle.
+    if (allowQuoteFallback) {
+      const now = getIstHourMinute();
+      if (now.date === inputDate && now.minutesOfDay >= 15 * 60 + 30) {
+        const quotes = await upstoxJsonWithStatus<
+          Record<string, { last_price?: number; ohlc?: { high?: number; low?: number; close?: number } }>
+        >(token, `v2/market-quote/quotes?instrument_key=${enc}`, 9000);
+        const q = quotes.data ? Object.values(quotes.data)[0] : undefined;
+        const close = Number(q?.last_price ?? q?.ohlc?.close ?? 0);
+        const high = Number(q?.ohlc?.high ?? close);
+        const low = Number(q?.ohlc?.low ?? close);
+        if (close > 0 && high >= low) {
+          return {
+            high: Number(high.toFixed(2)),
+            low: Number(low.toFixed(2)),
+            close: Number(close.toFixed(2)),
+            source: 'upstox_eod_quote',
+          };
+        }
+      }
+    }
+
+    // Fallback to intraday 15m candles if both daily candle and EOD quote are unavailable
+    const intra = await upstoxJsonWithStatus<{ candles?: Array<[string, number, number, number, number, number]> }>(
+      token,
+      `v3/historical-candle/intraday/${enc}/minutes/15`,
+      9000
+    );
+    const intraRows = (intra.data?.candles ?? []).filter((r) => getIstDateKey(Date.parse(r[0]) / 1000) === inputDate);
+    if (intraRows.length > 0) {
+      intraRows.sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]));
+      const high = Math.max(...intraRows.map((r) => r[2]));
+      const low = Math.min(...intraRows.map((r) => r[3]));
+      const close = intraRows[intraRows.length - 1][4];
+      if (Number.isFinite(high) && Number.isFinite(low) && Number.isFinite(close) && close > 0 && high >= low) {
+        return {
+          high: Number(high.toFixed(2)),
+          low: Number(low.toFixed(2)),
+          close: Number(close.toFixed(2)),
+          source: 'upstox_intraday_15m',
+        };
+      }
+    }
+    return null;
+  };
+
+  interface SnipperAutoState {
+    inFlight: boolean;
+    lastRunAt: string | null;
+    lastAttemptMs: number;
+    lastStatus: 'idle' | 'ok' | 'partial' | 'skipped' | 'error';
+    lastMessage: string;
+    lastTargetDate: string | null;
+  }
+  const snipperAutoState: SnipperAutoState = {
+    inFlight: false,
+    lastRunAt: null,
+    lastAttemptMs: 0,
+    lastStatus: 'idle',
+    lastMessage: 'Scheduled to auto-generate tomorrow’s SNIPPER records daily at 20:00 IST.',
+    lastTargetDate: null,
+  };
+
+  const generateNextSnipperRecords = async (options?: { force?: boolean; inputDate?: string; trigger?: string }) => {
+    const token = loadPersistedUpstoxToken();
+    if (!token) {
+      const msg = 'Upstox is not connected — connect Upstox to fetch closing OHLC and round-100 CE/PE closes.';
+      snipperAutoState.lastStatus = 'error';
+      snipperAutoState.lastMessage = msg;
+      snipperAutoState.lastRunAt = new Date().toISOString();
+      return { ok: false, error: msg, inputDate: resolveLatestCompletedTradingDate(), targetDate: '', created: [] as SnipperRecord[], skipped: [] as string[], errors: [msg], records: snipperRecords };
+    }
+
+    const inputDate = options?.inputDate && isSnipperTradingDate(options.inputDate)
+      ? options.inputDate
+      : resolveLatestCompletedTradingDate();
+    const targetDate = nextSnipperTradingDate(inputDate);
+    const force = Boolean(options?.force);
+
+    if (snipperAutoState.inFlight) {
+      return {
+        ok: true,
+        inputDate,
+        targetDate,
+        created: [] as SnipperRecord[],
+        skipped: ['Already running'],
+        errors: [] as string[],
+        records: snipperRecords,
+      };
+    }
+
+    snipperAutoState.inFlight = true;
+    snipperAutoState.lastAttemptMs = Date.now();
+    const created: SnipperRecord[] = [];
+    const skipped: string[] = [];
+    const errors: string[] = [];
+    const details: Record<string, { expiry?: string; source?: string }> = {};
+
+    try {
+      const nextRecords = [...snipperRecords];
+
+      for (const symbol of SNIPPER_AUTO_SYMBOLS) {
+        const id = `${symbol}:${targetDate}`;
+        const existing = nextRecords.find((r) => r.id === id);
+        if (existing && !force) {
+          skipped.push(`${symbol} (${targetDate} already saved)`);
+          continue;
+        }
+
+        const cfg = SYMBOLS[symbol];
+        const underlying = cfg.upstoxInstrumentKey;
+        const spotBar = await fetchDayOhlcForDate(token, underlying, inputDate, true);
+        if (!spotBar) {
+          errors.push(`${symbol}: Upstox closing candle unavailable for ${inputDate}.`);
+          continue;
+        }
+
+        const { fundFlow, ceStrike, peStrike } = computeRoundHundredStrikes(symbol, spotBar.close);
+        const contractsRes = await upstoxJsonWithStatus<Array<{
+          expiry: string;
+          instrument_key: string;
+          instrument_type: string;
+          underlying_key: string;
+          strike_price: number;
+        }>>(token, `v2/option/contract?instrument_key=${encodeURIComponent(underlying)}`, 15000);
+
+        if (!contractsRes.ok || !contractsRes.data) {
+          errors.push(`${symbol}: Could not load option contracts from Upstox (${contractsRes.error ?? 'error'}).`);
+          continue;
+        }
+
+        const segment = symbol === 'SENSEX' ? 'BSE_FO|' : 'NSE_FO|';
+        const eligible = contractsRes.data.filter(
+          (c) =>
+            c.underlying_key === underlying &&
+            c.instrument_key.startsWith(segment) &&
+            /^\d{4}-\d{2}-\d{2}$/.test(c.expiry) &&
+            c.expiry >= targetDate
+        );
+        const expiry = eligible.map((c) => c.expiry).sort()[0];
+        if (!expiry) {
+          errors.push(`${symbol}: No active expiry found on or after ${targetDate}.`);
+          continue;
+        }
+
+        const ceContract = eligible.find((c) => c.expiry === expiry && c.strike_price === ceStrike && c.instrument_type === 'CE');
+        const peContract = eligible.find((c) => c.expiry === expiry && c.strike_price === peStrike && c.instrument_type === 'PE');
+        if (!ceContract || !peContract) {
+          errors.push(`${symbol}: Missing ${ceStrike} CE / ${peStrike} PE contract for expiry ${expiry}.`);
+          continue;
+        }
+
+        const [ceBar, peBar] = await Promise.all([
+          fetchDayOhlcForDate(token, ceContract.instrument_key, inputDate, true),
+          fetchDayOhlcForDate(token, peContract.instrument_key, inputDate, true),
+        ]);
+        if (!ceBar || !peBar || ceBar.close <= 0 || peBar.close <= 0) {
+          errors.push(`${symbol}: Missing closing premium for ${ceStrike} CE or ${peStrike} PE on ${inputDate}.`);
+          continue;
+        }
+
+        const row: SnipperRecord = {
+          id,
+          symbol,
+          date: targetDate,
+          inputDate,
+          high: spotBar.high,
+          low: spotBar.low,
+          close: spotBar.close,
+          fundFlow,
+          ceStrike,
+          peStrike,
+          ce: ceBar.close,
+          pe: peBar.close,
+        };
+
+        const idx = nextRecords.findIndex((r) => r.id === id);
+        if (idx >= 0) nextRecords[idx] = row;
+        else nextRecords.push(row);
+        created.push(row);
+        details[symbol] = { expiry, source: `${spotBar.source}/${ceBar.source}` };
+      }
+
+      if (created.length > 0) {
+        nextRecords.sort((a, b) => a.date.localeCompare(b.date) || a.symbol.localeCompare(b.symbol));
+        writeSnipperDatabase(nextRecords);
+        snipperRecords = nextRecords;
+      }
+
+      snipperAutoState.lastRunAt = new Date().toISOString();
+      snipperAutoState.lastTargetDate = targetDate;
+      if (created.length > 0 && errors.length === 0) {
+        snipperAutoState.lastStatus = 'ok';
+        snipperAutoState.lastMessage = `${options?.trigger === 'schedule' ? 'Auto 20:00 IST' : 'Generated'}: saved ${created.length} record(s) for ${targetDate} from ${inputDate} closes.`;
+      } else if (created.length > 0) {
+        snipperAutoState.lastStatus = 'partial';
+        snipperAutoState.lastMessage = `Saved ${created.length} record(s) for ${targetDate}; ${errors.length} failed.`;
+      } else if (errors.length > 0) {
+        snipperAutoState.lastStatus = 'error';
+        snipperAutoState.lastMessage = errors[0];
+      } else {
+        snipperAutoState.lastStatus = 'skipped';
+        snipperAutoState.lastMessage = `All ${targetDate} SNIPPER records are already saved.`;
+      }
+
+      return {
+        ok: errors.length === 0 || created.length > 0,
+        inputDate,
+        targetDate,
+        created,
+        skipped,
+        errors,
+        details,
+        records: snipperRecords,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to generate next-day SNIPPER records.';
+      snipperAutoState.lastRunAt = new Date().toISOString();
+      snipperAutoState.lastStatus = 'error';
+      snipperAutoState.lastMessage = msg;
+      return { ok: false, error: msg, inputDate, targetDate, created, skipped, errors: [msg], records: snipperRecords };
+    } finally {
+      snipperAutoState.inFlight = false;
+    }
+  };
+
+  app.get('/api/snipper/auto-status', (_req: Request, res: Response) => {
+    const now = getIstHourMinute();
+    const inputDate = resolveLatestCompletedTradingDate();
+    const targetDate = nextSnipperTradingDate(inputDate);
+    const generatedForTarget = {
+      NIFTY50: snipperRecords.some((r) => r.id === `NIFTY50:${targetDate}`),
+      BANKNIFTY: snipperRecords.some((r) => r.id === `BANKNIFTY:${targetDate}`),
+      SENSEX: snipperRecords.some((r) => r.id === `SENSEX:${targetDate}`),
+    };
+    res.json({
+      enabled: true,
+      scheduleIst: '20:00 IST',
+      todayIst: now.date,
+      nowIst: `${String(now.hour).padStart(2, '0')}:${String(now.minute).padStart(2, '0')} IST`,
+      inputDate,
+      targetDate,
+      lastRunAt: snipperAutoState.lastRunAt,
+      lastStatus: snipperAutoState.lastStatus,
+      lastMessage: snipperAutoState.lastMessage,
+      generatedForTarget,
+      allGenerated: generatedForTarget.NIFTY50 && generatedForTarget.BANKNIFTY && generatedForTarget.SENSEX,
+    });
+  });
+
+  app.post('/api/snipper/generate-next', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as { force?: boolean; inputDate?: string };
+    const result = await generateNextSnipperRecords({
+      force: Boolean(body.force),
+      inputDate: typeof body.inputDate === 'string' ? body.inputDate : undefined,
+      trigger: 'manual',
+    });
+    res.status(result.ok ? 200 : 502).json(result);
+  });
+
+  const maybeRunScheduledSnipperGeneration = async () => {
+    const now = getIstHourMinute();
+    if (!isSnipperTradingDate(now.date) || now.hour < SNIPPER_AUTO_HOUR_IST) return;
+    if (!loadPersistedUpstoxToken()) return;
+    const targetDate = nextSnipperTradingDate(now.date);
+    const missingAny = SNIPPER_AUTO_SYMBOLS.some((s) => !snipperRecords.some((r) => r.id === `${s}:${targetDate}`));
+    if (!missingAny) return;
+    if (Date.now() - snipperAutoState.lastAttemptMs < 10 * 60 * 1000) return;
+    console.log(`[SNIPPER Auto] Past 20:00 IST on ${now.date}; generating records for ${targetDate}...`);
+    const result = await generateNextSnipperRecords({ force: false, inputDate: now.date, trigger: 'schedule' });
+    console.log(`[SNIPPER Auto] ${snipperAutoState.lastMessage} (created=${result.created.length}, errors=${result.errors.length})`);
+  };
+
+  setTimeout(() => void maybeRunScheduledSnipperGeneration(), 3500);
+  setInterval(() => void maybeRunScheduledSnipperGeneration(), 60_000);
+
+  // Live Market News & Trend Confirmation (multi-source RSS aggregation, 3-min cache)
+  interface NewsItem {
+    id: string;
+    title: string;
+    link: string;
+    source: string;
+    sourceId: string;
+    topic: string;
+    publishedAt: string;
+    score: number;
+    sentiment: 'bullish' | 'bearish' | 'neutral';
+  }
+  let newsCache: { expiresAt: number; payload: unknown } | null = null;
+
+  const NEWS_SOURCES = [
+    { id: 'et', name: 'ET Markets', url: 'https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms' },
+    { id: 'bs', name: 'Business Standard', url: 'https://www.business-standard.com/rss/markets-106.rss' },
+    { id: 'mint', name: 'LiveMint', url: 'https://www.livemint.com/rss/markets' },
+    { id: 'cnbc', name: 'CNBC-TV18', url: 'https://www.cnbctv18.com/commonfeeds/v1/cne/rss/market.xml' },
+    { id: 'g_india', name: 'Google · India Markets', url: 'https://news.google.com/rss/search?q=Nifty+Sensex+India+stock+market&hl=en-IN&gl=IN&ceid=IN:en' },
+    { id: 'g_global', name: 'Google · Global Macro', url: 'https://news.google.com/rss/search?q=Federal+Reserve+crude+oil+gold+dollar+global+markets&hl=en-US&gl=US&ceid=US:en' },
+  ];
+
+  const BULLISH_TERMS: Array<[string, number]> = [
+    ['surge', 2.8], ['rally', 2.6], ['jump', 2.2], ['soar', 2.8], ['gain', 1.8],
+    ['record high', 3.4], ['all-time high', 3.4], ['breakout', 2.6], ['bullish', 2.8],
+    ['upgrade', 2.4], ['buy', 1.4], ['outperform', 2.3], ['recovery', 2.0], ['rebound', 2.1],
+    ['boost', 1.9], ['beats estimate', 2.8], ['strong', 1.5], ['positive', 1.5], ['upbeat', 2.0],
+    ['inflow', 2.2], ['rate cut', 2.6], ['cooling inflation', 2.5], ['climb', 1.7], ['rise', 1.5],
+    ['advance', 1.5], ['higher', 1.3], ['profit jumps', 2.8], ['green', 1.3], ['crosses', 1.4],
+  ];
+  const BEARISH_TERMS: Array<[string, number]> = [
+    ['plunge', -3.0], ['crash', -3.5], ['tumble', -2.8], ['slump', -2.6], ['tank', -2.9],
+    ['fall', -1.8], ['drop', -1.8], ['slide', -2.0], ['bearish', -2.8], ['selloff', -2.8],
+    ['sell-off', -2.8], ['downgrade', -2.5], ['outflow', -2.2], ['loss', -1.7], ['weak', -1.6],
+    ['fear', -2.0], ['inflation risk', -2.5], ['rate hike', -2.8], ['war', -2.6], ['tension', -2.0],
+    ['tariff', -2.2], ['lower circuit', -3.2], ['52-week low', -2.8], ['decline', -1.8],
+    ['drag', -1.7], ['pressure', -1.4], ['concern', -1.3], ['risk', -1.2], ['curb', -1.5],
+  ];
+
+  function decodeXmlText(raw: string): string {
+    return raw
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function classifyTopic(title: string): string {
+    const t = title.toLowerCase();
+    if (/nifty|sensex|bank nifty|dalal street|indices|benchmark/.test(t)) return 'Indices';
+    if (/crude|oil|brent|gold|silver|copper|commodity|mcx/.test(t)) return 'Commodities';
+    if (/rbi|fed|rate|inflation|cpi|yield|treasury|monetary/.test(t)) return 'RBI & Rates';
+    if (/fii|dii|foreign investor|outflow|inflow|mutual fund/.test(t)) return 'FII / DII';
+    if (/bank|hdfc|icici|sbi|kotak|axis|psu bank/.test(t)) return 'Banking';
+    if (/q1|q2|q3|q4|profit|revenue|earnings|results|dividend/.test(t)) return 'Earnings';
+    if (/us |wall street|dow|nasdaq|china|europe|dollar|global|rupee/.test(t)) return 'Global & US';
+    if (/trump|tariff|war|geopolit|budget|policy|sebi|govt|parliament/.test(t)) return 'Policy & Geopolitics';
+    return 'Indices';
+  }
+
+  function scoreHeadline(title: string): number {
+    const t = title.toLowerCase();
+    let score = 0;
+    for (const [term, w] of BULLISH_TERMS) {
+      if (t.includes(term)) score += w;
+    }
+    for (const [term, w] of BEARISH_TERMS) {
+      if (t.includes(term)) score += w;
+    }
+    return Math.max(-10, Math.min(10, Number(score.toFixed(1))));
+  }
+
+  app.get('/api/news', async (req: Request, res: Response) => {
+    const force = req.query.refresh === '1';
+    if (!force && newsCache && newsCache.expiresAt > Date.now()) {
+      res.json(newsCache.payload);
+      return;
+    }
+
+    const perSourceResults = await Promise.allSettled(
+      NEWS_SOURCES.map(async (src) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        try {
+          const resp = await fetch(src.url, {
+            signal: controller.signal,
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (compatible; NiftyDesk/1.0)',
+              Accept: 'application/rss+xml, application/xml, text/xml',
+            },
+          });
+          if (!resp.ok) throw new Error(`${src.name} ${resp.status}`);
+          const xml = await resp.text();
+          const itemBlocks = xml.match(/<item\b[\s\S]*?<\/item>/gi) ?? [];
+          const parsed: NewsItem[] = [];
+          for (let i = 0; i < Math.min(itemBlocks.length, 28); i++) {
+            const block = itemBlocks[i];
+            const titleMatch = block.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+            const linkMatch = block.match(/<link[^>]*>([\s\S]*?)<\/link>/i);
+            const pubMatch = block.match(/<pubDate[^>]*>([\s\S]*?)<\/pubDate>/i);
+            const title = decodeXmlText(titleMatch?.[1] ?? '');
+            const rawLink = decodeXmlText(linkMatch?.[1] ?? '');
+            if (!title || title.length < 12) continue;
+            const link = /^https?:\/\//i.test(rawLink) ? rawLink : '';
+            const score = scoreHeadline(title);
+            const sentiment: NewsItem['sentiment'] =
+              score >= 1.5 ? 'bullish' : score <= -1.5 ? 'bearish' : 'neutral';
+            parsed.push({
+              id: `${src.id}-${i}-${title.slice(0, 16).replace(/[^a-z0-9]/gi, '')}`,
+              title,
+              link,
+              source: src.name,
+              sourceId: src.id,
+              topic: classifyTopic(title),
+              publishedAt: pubMatch ? decodeXmlText(pubMatch[1]) : new Date().toISOString(),
+              score,
+              sentiment,
+            });
+          }
+          return { src, items: parsed, ok: true };
+        } finally {
+          clearTimeout(timer);
+        }
+      })
+    );
+
+    const seenTitles = new Set<string>();
+    const allItems: NewsItem[] = [];
+    const sourceStats: Array<{
+      id: string;
+      name: string;
+      ok: boolean;
+      bullish: number;
+      bearish: number;
+      neutral: number;
+      netScore: number;
+    }> = [];
+
+    for (let idx = 0; idx < NEWS_SOURCES.length; idx++) {
+      const src = NEWS_SOURCES[idx];
+      const settled = perSourceResults[idx];
+      if (settled.status !== 'fulfilled') {
+        sourceStats.push({ id: src.id, name: src.name, ok: false, bullish: 0, bearish: 0, neutral: 0, netScore: 0 });
+        continue;
+      }
+      let bull = 0;
+      let bear = 0;
+      let neut = 0;
+      let net = 0;
+      for (const item of settled.value.items) {
+        const key = item.title.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 48);
+        if (item.sentiment === 'bullish') bull++;
+        else if (item.sentiment === 'bearish') bear++;
+        else neut++;
+        net += item.score;
+        if (!seenTitles.has(key)) {
+          seenTitles.add(key);
+          allItems.push(item);
+        }
+      }
+      sourceStats.push({
+        id: src.id,
+        name: src.name,
+        ok: settled.value.items.length > 0,
+        bullish: bull,
+        bearish: bear,
+        neutral: neut,
+        netScore: Math.max(-100, Math.min(100, Math.round(net))),
+      });
+    }
+
+    const total = allItems.length;
+    const bullishCount = allItems.filter((x) => x.sentiment === 'bullish').length;
+    const bearishCount = allItems.filter((x) => x.sentiment === 'bearish').length;
+    const neutralCount = total - bullishCount - bearishCount;
+    const rawSum = allItems.reduce((s, x) => s + x.score, 0);
+    const sentimentScore =
+      total > 0 ? Math.max(-100, Math.min(100, Math.round((rawSum / Math.max(total * 0.4, 1)) * 18))) : 0;
+    const verdict =
+      sentimentScore >= 20 ? 'Bullish Bias' : sentimentScore <= -20 ? 'Bearish Bias' : 'Neutral / Mixed';
+
+    const topicCounts = new Map<string, number>();
+    for (const item of allItems) {
+      topicCounts.set(item.topic, (topicCounts.get(item.topic) ?? 0) + 1);
+    }
+
+    const liveSources = sourceStats.filter((s) => s.ok).length;
+    const agreeingSources = sourceStats.filter((s) => {
+      if (!s.ok) return false;
+      if (sentimentScore >= 20) return s.netScore > 0;
+      if (sentimentScore <= -20) return s.netScore < 0;
+      return Math.abs(s.netScore) <= 20;
+    }).length;
+
+    const payload = {
+      updatedAt: new Date().toISOString(),
+      total,
+      liveSources,
+      totalSources: NEWS_SOURCES.length,
+      agreeingSources,
+      sentimentScore,
+      verdict,
+      bullishCount,
+      bearishCount,
+      neutralCount,
+      bullishPct: total > 0 ? Math.round((bullishCount / total) * 100) : 0,
+      bearishPct: total > 0 ? Math.round((bearishCount / total) * 100) : 0,
+      neutralPct: total > 0 ? Math.round((neutralCount / total) * 100) : 0,
+      topBullish: [...allItems].filter((x) => x.score > 0).sort((a, b) => b.score - a.score).slice(0, 5),
+      topBearish: [...allItems].filter((x) => x.score < 0).sort((a, b) => a.score - b.score).slice(0, 5),
+      sourceStats,
+      topics: Array.from(topicCounts.entries()).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+      items: allItems,
+    };
+
+    if (total > 0) {
+      newsCache = { expiresAt: Date.now() + 3 * 60_000, payload };
+    }
+    res.json(payload);
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -1314,7 +2034,7 @@ async function startServer() {
       source: 'yahoo_live',
       updatedAt: new Date().toISOString(),
     };
-    quotesCache = { expiresAt: Date.now() + 15 * 1000, payload };
+    quotesCache = { expiresAt: Date.now() + 1500, payload };
     res.json(payload);
   });
 
@@ -1477,22 +2197,31 @@ async function startServer() {
     });
   });
 
-  // Live Upstox session verification (checks token validity, account mask, static IP, and margin)
+  // Live Upstox session verification with retry + 10-minute stale-while-error grace
+  // so transient timeouts, 429 rate-limits, or brief network blips never drop the UI connection.
   let verifyCache: { expiresAt: number; payload: Record<string, unknown> } | null = null;
+  let lastGoodVerify: { atMs: number; payload: Record<string, unknown> } | null = null;
+  let lastForceVerifyMs = 0;
+
   app.get('/api/upstox/verify', async (req: Request, res: Response) => {
     res.set('Cache-Control', 'no-store');
     const force = req.query.force === '1';
-    if (!force && verifyCache && verifyCache.expiresAt > Date.now()) {
+    const nowMs = Date.now();
+    const recentlyForced = force && nowMs - lastForceVerifyMs < 5_000 && verifyCache !== null;
+    if ((!force || recentlyForced) && verifyCache && verifyCache.expiresAt > nowMs) {
       res.json(verifyCache.payload);
       return;
     }
-    const token = process.env.UPSTOX_ACCESS_TOKEN?.trim();
+    if (force) lastForceVerifyMs = nowMs;
+
+    const token = loadPersistedUpstoxToken();
     const hasApiKey = Boolean(process.env.UPSTOX_API_KEY?.trim());
     const hasApiSecret = Boolean(process.env.UPSTOX_API_SECRET?.trim());
     const baseAppUrl = process.env.APP_URL?.replace(/\/$/, '') || 'http://localhost:3000';
     const redirectUriHint = `${baseAppUrl}/api/upstox/callback`;
 
     if (!token) {
+      lastGoodVerify = null;
       const payload = {
         state: 'disconnected',
         connected: false,
@@ -1502,18 +2231,81 @@ async function startServer() {
         redirectUriHint,
         message: 'No active Upstox session. Click Connect Upstox to sign in.',
       };
-      verifyCache = { expiresAt: Date.now() + 10_000, payload };
+      verifyCache = { expiresAt: nowMs + 10_000, payload };
       res.json(payload);
       return;
     }
 
+    const serveTransientFallback = (reason: string) => {
+      if (lastGoodVerify && nowMs - lastGoodVerify.atMs < 10 * 60_000) {
+        const sticky = {
+          ...lastGoodVerify.payload,
+          checkedAt: new Date(nowMs).toISOString(),
+          message: `Upstox connected (${reason}; retrying automatically).`,
+        };
+        verifyCache = { expiresAt: nowMs + 15_000, payload: sticky };
+        res.json(sticky);
+        return;
+      }
+      const payload = {
+        state: 'error',
+        connected: false,
+        hasApiKey,
+        hasApiSecret,
+        canConnect: hasApiKey && hasApiSecret,
+        redirectUriHint,
+        message: `${reason}. Try again in a moment.`,
+      };
+      verifyCache = { expiresAt: nowMs + 10_000, payload };
+      res.json(payload);
+    };
+
     try {
-      const profileResp = await fetch('https://api.upstox.com/v2/user/profile', {
-        signal: AbortSignal.timeout(5000),
-        headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
-      });
+      let profileResp: globalThis.Response | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          profileResp = await fetch('https://api.upstox.com/v2/user/profile', {
+            signal: AbortSignal.timeout(8500),
+            headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+          });
+          if (profileResp.ok || profileResp.status === 401) break;
+          if ((profileResp.status === 429 || profileResp.status >= 500) && attempt === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            continue;
+          }
+          break;
+        } catch {
+          if (attempt === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            continue;
+          }
+          profileResp = null;
+        }
+      }
+
+      if (!profileResp) {
+        serveTransientFallback('temporary network timeout reaching Upstox');
+        return;
+      }
+
+      let activeToken = token;
+      if (profileResp.status === 401) {
+        // Before declaring expired, check if a fresher token was written to disk (.upstox-session.json / .env)
+        const reloaded = loadPersistedUpstoxToken(true);
+        if (reloaded && reloaded !== token) {
+          const retryResp = await fetch('https://api.upstox.com/v2/user/profile', {
+            signal: AbortSignal.timeout(8500),
+            headers: { Accept: 'application/json', Authorization: `Bearer ${reloaded}` },
+          });
+          if (retryResp.ok) {
+            profileResp = retryResp;
+            activeToken = reloaded;
+          }
+        }
+      }
 
       if (profileResp.status === 401) {
+        lastGoodVerify = null;
         const payload = {
           state: 'expired',
           connected: false,
@@ -1523,23 +2315,13 @@ async function startServer() {
           redirectUriHint,
           message: 'Daily session expired. Upstox tokens reset at 3:30 AM IST — reconnect to resume live data and orders.',
         };
-        verifyCache = { expiresAt: Date.now() + 15_000, payload };
+        verifyCache = { expiresAt: nowMs + 15_000, payload };
         res.json(payload);
         return;
       }
 
       if (!profileResp.ok) {
-        const payload = {
-          state: 'error',
-          connected: false,
-          hasApiKey,
-          hasApiSecret,
-          canConnect: hasApiKey && hasApiSecret,
-          redirectUriHint,
-          message: `Upstox returned HTTP ${profileResp.status}. Try again in a moment.`,
-        };
-        verifyCache = { expiresAt: Date.now() + 10_000, payload };
-        res.json(payload);
+        serveTransientFallback(`Upstox returned HTTP ${profileResp.status}`);
         return;
       }
 
@@ -1549,10 +2331,10 @@ async function startServer() {
       };
       const user = profileJson.data;
       const [ipJson, fundsJson] = await Promise.all([
-        fetchUpstoxJson('https://api.upstox.com/v2/user/ip', token, 4500) as Promise<{
+        fetchUpstoxJson('https://api.upstox.com/v2/user/ip', activeToken, 6500) as Promise<{
           data?: { primary_ip?: string };
         } | null>,
-        fetchUpstoxJson('https://api.upstox.com/v2/user/get-funds-and-margin?segment=SEC', token, 4500) as Promise<{
+        fetchUpstoxJson('https://api.upstox.com/v2/user/get-funds-and-margin?segment=SEC', activeToken, 6500) as Promise<{
           data?: { equity?: { available_margin?: number } };
         } | null>,
       ]);
@@ -1565,30 +2347,21 @@ async function startServer() {
         canConnect: hasApiKey && hasApiSecret,
         accountMask: user?.user_id ? `•••${user.user_id.slice(-3)}` : '',
         userName: user?.user_name ?? '',
-        hasStaticIp: Boolean(ipJson?.data?.primary_ip),
+        hasStaticIp: ipJson ? Boolean(ipJson?.data?.primary_ip) : Boolean(lastGoodVerify?.payload.hasStaticIp),
         derivativesEnabled: Boolean(user?.exchanges?.includes('NFO') && user?.products?.includes('I')),
         availableMargin:
           typeof fundsJson?.data?.equity?.available_margin === 'number'
             ? Number(fundsJson.data.equity.available_margin.toFixed(2))
-            : null,
+            : (typeof lastGoodVerify?.payload.availableMargin === 'number' ? lastGoodVerify.payload.availableMargin : null),
         redirectUriHint,
-        checkedAt: new Date().toISOString(),
+        checkedAt: new Date(nowMs).toISOString(),
         message: 'Upstox connected and ready for live quotes and orders.',
       };
-      verifyCache = { expiresAt: Date.now() + 20_000, payload };
+      lastGoodVerify = { atMs: nowMs, payload };
+      verifyCache = { expiresAt: nowMs + 60_000, payload };
       res.json(payload);
     } catch {
-      const payload = {
-        state: 'error',
-        connected: false,
-        hasApiKey,
-        hasApiSecret,
-        canConnect: hasApiKey && hasApiSecret,
-        redirectUriHint,
-        message: 'Could not reach Upstox API. Check network and retry.',
-      };
-      verifyCache = { expiresAt: Date.now() + 10_000, payload };
-      res.json(payload);
+      serveTransientFallback('Could not reach Upstox API');
     }
   });
 
@@ -1873,7 +2646,7 @@ async function startServer() {
         updatedAt: new Date().toISOString(),
       };
 
-      optionChainCache.set(cacheKey, { expiresAt: Date.now() + 4 * 1000, payload });
+      optionChainCache.set(cacheKey, { expiresAt: Date.now() + 1500, payload });
       res.json(payload);
     } catch {
       res.status(502).json({ connected: false, source: 'modelled_from_spot', error: 'Failed to reach Upstox option chain API.' });
@@ -1927,7 +2700,7 @@ async function startServer() {
       candles: result.candles,
       updatedAt: new Date().toISOString(),
     };
-    contractCandleCache.set(cacheKey, { expiresAt: Date.now() + 8 * 1000, payload });
+    contractCandleCache.set(cacheKey, { expiresAt: Date.now() + 3000, payload });
     res.json(payload);
   });
 

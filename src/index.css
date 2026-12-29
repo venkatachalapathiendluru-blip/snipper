@@ -51,3 +51,62 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #B4B9C5;
 }
+
+@keyframes vfxFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vfxFloat {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+.vfx-fade-in {
+  animation: vfxFadeIn 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.vfx-float {
+  animation: vfxFloat 6s ease-in-out infinite;
+}
+
+.vfx-card {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.2s ease;
+}
+
+.vfx-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 28px -12px rgba(30, 34, 51, 0.12), 0 4px 10px -4px rgba(0, 179, 134, 0.12);
+}
+
+.vfx-glow-hero {
+  background-image:
+    radial-gradient(640px 280px at 14% 12%, rgba(0, 179, 134, 0.10), transparent 70%),
+    radial-gradient(560px 260px at 88% 18%, rgba(83, 103, 245, 0.10), transparent 70%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vfx-fade-in,
+  .vfx-float {
+    animation: none;
+  }
+  .vfx-card {
+    transition: border-color 0.15s ease;
+  }
+  .vfx-card:hover {
+    transform: none;
+  }
+}
+

@@ -1,13 +1,21 @@
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, BookOpen, FlaskConical, LineChart, ShieldCheck, Target } from 'lucide-react';
 import type { BacktestResult, DailyLevel, HistoryResponse } from '../types/trading';
 import { formatInr, formatPrice } from '../engine/indicators';
+import brandLogoImg from '../assets/images/brand_logo_prism_1798456861753.jpg';
+import homeHeroImg from '../assets/images/home_hero_trading_1798456859926.jpg';
 
 interface LandingViewProps {
   history: HistoryResponse | null;
   dailyLevels: DailyLevel[];
   backtest: BacktestResult;
-  onNavigate: (tab: 'terminal' | 'options' | 'backtest' | 'data') => void;
+  onNavigate: (tab: 'terminal' | 'algo' | 'backtest' | 'snipper' | 'guide') => void;
 }
+
+const SUGGESTED_NAMES = [
+  { name: 'PulseAlgo', note: 'Live momentum & fast execution' },
+  { name: 'TradeArc', note: 'Clean, disciplined Indian options desk' },
+  { name: 'SignalForge', note: 'Backtest-first strategy engine' },
+];
 
 export function LandingView({
   history,
@@ -29,196 +37,231 @@ export function LandingView({
   const bestStrategy = [...backtest.byStrategy].sort((a, b) => b.netPnl - a.netPnl)[0] ?? null;
 
   return (
-    <div className="min-h-[calc(100vh-3.75rem)] flex flex-col bg-white">
-      {/* Clean Minimal White Hero */}
-      <section className="max-w-[1200px] w-full mx-auto px-6 lg:px-10 pt-16 pb-14 lg:pt-24 lg:pb-20">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-          <div className="lg:col-span-7 space-y-6">
-            <p className="text-xs font-semibold tracking-wide text-[#00B386]">
-              NIFTY 50 · Bank Nifty · FinNifty
-            </p>
-            <h1
-              className="text-4xl sm:text-5xl lg:text-[54px] font-semibold tracking-tight leading-[1.1] text-[#1E2233]"
-              style={{ textWrap: 'balance' }}
-            >
-              Simple, clear charts for NIFTY &amp; index options.
-            </h1>
-            <p className="text-base sm:text-lg text-[#7C7E8C] leading-relaxed max-w-xl">
-              Track the last five days' highs and lows clearly on every chart, run three trend-focused strategies with honest backtests, and inspect option chains with strike-level price-action candles.
-            </p>
+    <div className="min-h-[calc(100vh-60px)] flex flex-col bg-white vfx-fade-in">
+      {/* Full-Width Editorial Hero with Ambient Subtle Gradient */}
+      <section className="w-full vfx-glow-hero border-b border-[#ECEDF0]">
+        <div className="w-full px-5 lg:px-10 py-10 lg:py-14">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+            <div className="lg:col-span-6 space-y-5">
+              <div className="flex items-center gap-3">
+                <img
+                  src={brandLogoImg}
+                  alt="NiftyDesk prism emblem"
+                  className="w-9 h-9 rounded-lg object-contain mix-blend-multiply"
+                />
+                <span className="text-xs font-semibold tracking-wide text-[#008B68]">
+                  NIFTY 50 · Bank Nifty · Sensex · India VIX
+                </span>
+              </div>
 
-            <div className="flex flex-wrap items-center gap-5 pt-2">
-              <button
-                type="button"
-                onClick={() => onNavigate('terminal')}
-                className="inline-flex items-center gap-2 px-7 py-3.5 text-sm font-semibold text-white bg-[#00B386] hover:bg-[#009E76] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              <h1
+                className="text-4xl sm:text-5xl font-bold tracking-tight leading-[1.08] text-[#1E2233]"
+                style={{ textWrap: 'balance' }}
               >
-                Open Terminal
-                <ArrowRight className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('options')}
-                className="text-sm font-semibold text-[#44475B] hover:text-[#00B386] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                View Options Chain
-              </button>
+                Automated index options trading, built to protect capital.
+              </h1>
+
+              <p className="text-base text-[#5E6476] leading-relaxed max-w-2xl">
+                Spot liquidity traps, monitor Call/Put OI bias, backtest winning strategies before deploying, and run your 10-day automatic paper trading test with Daily Profit Lock and Anti-Stop-Loss Hunting controls.
+              </p>
+
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('terminal')}
+                  className="inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-[#00B386] hover:bg-[#009E76] rounded-lg transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+                >
+                  Open Terminal
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('algo')}
+                  className="inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold text-[#1E2233] bg-white border border-[#D4D8E1] hover:border-[#00B386] hover:text-[#008B68] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  10-Day Paper Test
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('guide')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-semibold text-[#4338CA] hover:underline whitespace-nowrap cursor-pointer"
+                >
+                  <BookOpen className="w-4 h-4" />
+                  Beginner Guide (తెలుగు)
+                </button>
+              </div>
+
+              {/* Suggested Project Names */}
+              <div className="pt-4 border-t border-[#E6E9EF] flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
+                <span className="font-semibold text-[#7C7E8C]">Suggested names:</span>
+                {SUGGESTED_NAMES.map((s) => (
+                  <span key={s.name} className="text-[#1E2233]">
+                    <strong className="font-semibold">{s.name}</strong>
+                    <span className="ml-1.5 text-[#7C7E8C]">— {s.note}</span>
+                  </span>
+                ))}
+              </div>
             </div>
-          </div>
 
-          {/* Right: Crisp Minimal Live NIFTY Preview Card */}
-          <div className="lg:col-span-5">
-            <div className="p-6 bg-[#F8F9FB] border border-[#ECEDF0] rounded-2xl space-y-5">
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <div className="text-xs font-medium text-[#7C7E8C]">NIFTY 50 Index</div>
-                  <div className="mt-1 text-3xl font-mono font-semibold tabular-nums text-[#1E2233]">
-                    {lastCandle ? formatPrice(lastCandle.close) : '—'}
+            {/* Right: Hero Visual + Live NIFTY Range Overlay */}
+            <div className="lg:col-span-6 space-y-4">
+              <div className="relative rounded-2xl overflow-hidden border border-[#E5E8EE] bg-[#F8F9FB] shadow-md vfx-card">
+                <img
+                  src={homeHeroImg}
+                  alt="Modern algorithmic trading workspace visual"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-[250px] sm:h-[290px] object-cover object-center"
+                />
+                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#1E2233]/90 via-[#1E2233]/45 to-transparent p-4 flex flex-wrap items-end justify-between gap-3 text-white">
+                  <div>
+                    <div className="text-[11px] font-medium text-white/80">Live NIFTY 50 Spot</div>
+                    <div className="text-2xl font-mono font-bold tabular-nums">
+                      {lastCandle ? formatPrice(lastCandle.close) : '—'}
+                    </div>
                   </div>
-                </div>
-                {lastCandle && (
-                  <span
-                    className={`text-sm font-mono font-semibold tabular-nums ${
-                      spotChangePct >= 0 ? 'text-[#00B386]' : 'text-[#EB5B3C]'
-                    }`}
-                  >
-                    {spotChangePct >= 0 ? '+' : ''}
-                    {spotChangePct.toFixed(2)}%
-                  </span>
-                )}
-              </div>
-
-              {/* Clean 5-Day Mini Range Bars */}
-              <div className="border-t border-[#E5E7EB] pt-4 space-y-3">
-                <div className="flex items-center justify-between text-xs text-[#7C7E8C]">
-                  <span>Last 5 Days High / Low</span>
-                  <span className="font-mono tabular-nums text-[#44475B]">
-                    {fiveDayHigh && fiveDayLow ? `${fiveDayLow.toFixed(0)} – ${fiveDayHigh.toFixed(0)}` : '—'}
-                  </span>
-                </div>
-                <div className="space-y-2">
-                  {dailyLevels.slice(0, 5).map((day) => {
-                    const span = fiveDayHigh && fiveDayLow && fiveDayHigh > fiveDayLow ? fiveDayHigh - fiveDayLow : 1;
-                    const leftPct = fiveDayLow ? ((day.low - fiveDayLow) / span) * 100 : 0;
-                    const widthPct = Math.max(8, (day.rangePts / span) * 100);
-                    return (
-                      <div key={day.dateKey} className="grid grid-cols-12 items-center gap-2 text-xs">
-                        <span className="col-span-3 text-[#44475B] truncate font-medium">
-                          {day.shortLabel}
-                        </span>
-                        <div className="col-span-5 h-2 bg-[#E8EAEE] rounded-full relative overflow-hidden">
-                          <span
-                            className={`absolute top-0 bottom-0 rounded-full ${
-                              day.bias === 'bullish' ? 'bg-[#00D09C]' : 'bg-[#EB5B3C]'
-                            }`}
-                            style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                          />
-                        </div>
-                        <span className="col-span-4 text-right font-mono tabular-nums text-[11px] text-[#7C7E8C]">
-                          {day.low.toFixed(0)} · {day.high.toFixed(0)}
-                        </span>
+                  {lastCandle && (
+                    <div className="text-right">
+                      <div
+                        className={`text-sm font-mono font-bold tabular-nums ${
+                          spotChangePct >= 0 ? 'text-[#5EF2C8]' : 'text-[#FF9E8A]'
+                        }`}
+                      >
+                        {spotChangePct >= 0 ? '+' : ''}
+                        {spotChangePct.toFixed(2)}%
                       </div>
-                    );
-                  })}
+                      <div className="text-[11px] font-mono text-white/80 tabular-nums">
+                        5D Range: {fiveDayLow && fiveDayHigh ? `${fiveDayLow.toFixed(0)} – ${fiveDayHigh.toFixed(0)}` : '—'}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div className="border-t border-[#E5E7EB] pt-4 flex items-center justify-between text-xs">
-                <span className="text-[#7C7E8C]">
-                  {todayLevel ? `${todayLevel.label} Range` : 'Session Range'}
-                </span>
-                <span className="font-mono font-semibold tabular-nums text-[#1E2233]">
-                  {todayLevel ? `${todayLevel.rangePts.toFixed(0)} pts` : '—'}
-                </span>
+              {/* Compact 5-Day Range Snapshot */}
+              <div className="px-4 py-3 bg-[#F8F9FB] border border-[#ECEDF0] rounded-xl space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-[#1E2233]">Recent 5-Day High / Low Structure</span>
+                  <span className="font-mono tabular-nums text-[#667085]">
+                    {todayLevel ? `${todayLevel.label}: ${todayLevel.rangePts.toFixed(0)} pts` : 'Loading…'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  {dailyLevels.slice(0, 5).map((day) => (
+                    <div key={day.dateKey} className="bg-white border border-[#ECEDF0] rounded-lg px-2.5 py-2 text-[11px]">
+                      <div className="font-semibold text-[#44475B] truncate">{day.shortLabel}</div>
+                      <div className={`font-mono font-semibold tabular-nums mt-0.5 ${day.bias === 'bullish' ? 'text-[#008B68]' : 'text-[#C94126]'}`}>
+                        {day.low.toFixed(0)}–{day.high.toFixed(0)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      {/* Simple 3-Column Feature Navigation */}
-      <section className="w-full bg-[#F8F9FB] border-t border-[#ECEDF0] py-14 flex-1">
-        <div className="max-w-[1200px] mx-auto px-6 lg:px-10">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            <button
-              type="button"
-              onClick={() => onNavigate('terminal')}
-              className="text-left p-6 bg-white border border-[#ECEDF0] hover:border-[#00D09C] rounded-xl transition-colors flex flex-col justify-between gap-6 cursor-pointer group"
-            >
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-[#00B386]">01. Charts</div>
-                <h2 className="text-lg font-semibold text-[#1E2233]">
-                  Trading Terminal
-                </h2>
-                <p className="text-sm text-[#7C7E8C] leading-relaxed">
-                  Clean TradingView candlesticks with last 5 trading days' highs and lows labeled by default, plus Order Blocks and Volume Profile overlays.
-                </p>
-              </div>
-              <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#00B386]">
-                Open Terminal
-                <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
-              </span>
-            </button>
+      {/* Full-Width 5-Workspace Launcher */}
+      <section className="w-full bg-[#F8F9FB] py-8 px-5 lg:px-10 flex-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          <button
+            type="button"
+            onClick={() => onNavigate('terminal')}
+            className="text-left p-5 bg-white border border-[#ECEDF0] hover:border-[#00B386] rounded-xl flex flex-col justify-between gap-5 cursor-pointer group vfx-card"
+          >
+            <div className="space-y-2">
+              <LineChart className="w-5 h-5 text-[#00B386]" />
+              <h2 className="text-base font-semibold text-[#1E2233]">Terminal</h2>
+              <p className="text-xs text-[#667085] leading-relaxed">
+                1–4 chart layouts, Eye plain mode, Bull/Bear trap markers, and Call/Put OI % bias.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#008B68]">
+              Open <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+            </span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => onNavigate('options')}
-              className="text-left p-6 bg-white border border-[#ECEDF0] hover:border-[#00D09C] rounded-xl transition-colors flex flex-col justify-between gap-6 cursor-pointer group"
-            >
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-[#00B386]">02. Options</div>
-                <h2 className="text-lg font-semibold text-[#1E2233]">
-                  Option Chain &amp; Candles
-                </h2>
-                <p className="text-sm text-[#7C7E8C] leading-relaxed">
-                  Live ATM strikes with PCR, Max Pain, and Greeks. Click any CE or PE strike to inspect its candles, 5-day high/low, and candle patterns.
-                </p>
-              </div>
-              <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#00B386]">
-                Open Options
-                <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
-              </span>
-            </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('algo')}
+            className="text-left p-5 bg-white border border-[#ECEDF0] hover:border-[#00B386] rounded-xl flex flex-col justify-between gap-5 cursor-pointer group vfx-card"
+          >
+            <div className="space-y-2">
+              <ShieldCheck className="w-5 h-5 text-[#008B68]" />
+              <h2 className="text-base font-semibold text-[#1E2233]">Algo Desk</h2>
+              <p className="text-xs text-[#667085] leading-relaxed">
+                10-day auto paper test, ₹2,000 Profit Lock, Anti-SL-Hunt rules, and win-rate bars.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#008B68]">
+              Configure <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+            </span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => onNavigate('backtest')}
-              className="text-left p-6 bg-white border border-[#ECEDF0] hover:border-[#00D09C] rounded-xl transition-colors flex flex-col justify-between gap-6 cursor-pointer group"
-            >
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-[#00B386]">03. Backtest</div>
-                <h2 className="text-lg font-semibold text-[#1E2233]">
-                  Trend Strategies
-                </h2>
-                <p className="text-sm text-[#7C7E8C] leading-relaxed">
-                  Three trend-only models led by{' '}
-                  {bestStrategy ? bestStrategy.name : 'VWAP + ORB'} (
-                  <span
-                    className={`font-mono font-medium ${
-                      bestStrategy && bestStrategy.netPnl >= 0 ? 'text-[#00B386]' : 'text-[#EB5B3C]'
-                    }`}
-                  >
-                    {bestStrategy ? formatInr(bestStrategy.netPnl) : '—'}
-                  </span>
-                  ), with equity curve and trade ledger.
-                </p>
-              </div>
-              <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#00B386]">
-                View Backtest
-                <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
-              </span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('backtest')}
+            className="text-left p-5 bg-white border border-[#ECEDF0] hover:border-[#4F46E5] rounded-xl flex flex-col justify-between gap-5 cursor-pointer group vfx-card"
+          >
+            <div className="space-y-2">
+              <FlaskConical className="w-5 h-5 text-[#4F46E5]" />
+              <h2 className="text-base font-semibold text-[#1E2233]">Backtest</h2>
+              <p className="text-xs text-[#667085] leading-relaxed">
+                Leader: {bestStrategy ? bestStrategy.name : 'VWAP ORB'} (
+                <span className={`font-mono font-semibold ${bestStrategy && bestStrategy.netPnl >= 0 ? 'text-[#008B68]' : 'text-[#C94126]'}`}>
+                  {bestStrategy ? formatInr(bestStrategy.netPnl) : '—'}
+                </span>
+                ). Deploy only winners.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#4338CA]">
+              Inspect <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('snipper')}
+            className="text-left p-5 bg-white border border-[#ECEDF0] hover:border-[#00B386] rounded-xl flex flex-col justify-between gap-5 cursor-pointer group vfx-card"
+          >
+            <div className="space-y-2">
+              <Target className="w-5 h-5 text-[#C94126]" />
+              <h2 className="text-base font-semibold text-[#1E2233]">SNIPPER</h2>
+              <p className="text-xs text-[#667085] leading-relaxed">
+                Upstox connection, H2/H1 · L2/L1 key levels, safe delete confirmation, and Restore All.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#008B68]">
+              Open <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('guide')}
+            className="text-left p-5 bg-white border border-[#ECEDF0] hover:border-[#4F46E5] rounded-xl flex flex-col justify-between gap-5 cursor-pointer group vfx-card"
+          >
+            <div className="space-y-2">
+              <BookOpen className="w-5 h-5 text-[#4338CA]" />
+              <h2 className="text-base font-semibold text-[#1E2233]">Guide (తెలుగు)</h2>
+              <p className="text-xs text-[#667085] leading-relaxed">
+                Visual diagrams for candle patterns, liquidity traps, profit lock, and every chart label.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#4338CA]">
+              Learn <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+            </span>
+          </button>
         </div>
       </section>
 
-      {/* Quiet Footer */}
-      <footer className="bg-white border-t border-[#ECEDF0] py-5 px-6 lg:px-10">
-        <div className="max-w-[1200px] mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-[#7C7E8C]">
-          <span className="font-semibold text-[#1E2233]" style={{ fontFamily: 'var(--font-display)' }}>
+      <footer className="bg-white border-t border-[#ECEDF0] py-4 px-5 lg:px-10">
+        <div className="flex flex-wrap items-center justify-between gap-4 text-xs text-[#7C7E8C]">
+          <span className="inline-flex items-center gap-2 font-semibold text-[#1E2233]" style={{ fontFamily: 'var(--font-display)' }}>
+            <img src={brandLogoImg} alt="" className="w-4 h-4 rounded object-contain mix-blend-multiply" />
             NiftyDesk
           </span>
-          <span>NIFTY historical analysis &amp; backtesting · Not investment advice</span>
+          <span>Options analysis, backtesting &amp; paper execution · Not investment advice</span>
         </div>
       </footer>
     </div>

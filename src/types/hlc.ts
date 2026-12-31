@@ -1,5 +1,5 @@
-import type { HlcSignal } from '../engine/hlcReplay';
-import type { SnipperRecord } from '../engine/snipper';
+import type { HlcSignal } from '../engine/hlcReplay.ts';
+import type { SnipperRecord } from '../engine/snipper.ts';
 
 export interface HlcPlan {
   record: SnipperRecord;

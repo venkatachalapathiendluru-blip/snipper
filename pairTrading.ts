@@ -4,11 +4,11 @@ import path from 'node:path';
 import {
   Blocked, freshQuote, loadHlcPlan, orderBook, read, session,
   type Index, type Plan, type Profile, type Quote,
-} from './hlcTrading';
-import { getIstDateKey, getIstMinutesFromOpen } from './src/engine/indicators';
+} from './hlcTrading.ts';
+import { getIstDateKey, getIstMinutesFromOpen } from './src/engine/indicators.ts';
 import { firstPairSignal, pairSignal, type Bar, type PairBar, type PairPlan,
-  type PairSignal, type PairSnapshot, type PairState } from './src/engine/premiumPair';
-import type { SymbolId } from './src/types/trading';
+  type PairSignal, type PairSnapshot, type PairState } from './src/engine/premiumPair.ts';
+import type { SymbolId } from './src/types/trading.ts';
 
 type Row = [string, number, number, number, number];
 type Series = Record<'CE' | 'PE' | 'spot', Row[]>;

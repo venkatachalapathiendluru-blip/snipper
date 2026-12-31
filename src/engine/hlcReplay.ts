@@ -1,6 +1,6 @@
-import type { Candle, SymbolId } from '../types/trading';
-import { getIstDateKey, getIstMinutesFromOpen } from './indicators';
-import { deriveSnipperRecord, type SnipperRecord } from './snipper';
+import type { Candle, SymbolId } from '../types/trading.ts';
+import { getIstDateKey, getIstMinutesFromOpen } from './indicators.ts';
+import { deriveSnipperRecord, type SnipperRecord } from './snipper.ts';
 
 export type HlcSetupId = 'fundflow-break' | 'prior-level-rejection';
 export interface HlcReplayTrade {

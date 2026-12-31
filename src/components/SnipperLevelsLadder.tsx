@@ -64,11 +64,37 @@ export interface SnipperLevelStatsPayload {
   >;
 }
 
+export interface EnhancedSnipperVariant {
+  id: string;
+  label: string;
+  rule: string;
+  trades: number;
+  wins: number;
+  losses: number;
+  breakevens: number;
+  winRate: number;
+  profitFactor: number;
+  totalR: number;
+  avgR: number;
+  netPoints: number;
+  maxDdR: number;
+}
+
+export interface EnhancedSnipperPayload {
+  symbol: string;
+  source: string;
+  sessionsTested: number;
+  unit: string;
+  bestVariantId: string;
+  results: EnhancedSnipperVariant[];
+}
+
 interface SnipperLevelsLadderProps {
   record: SnipperRecord;
   formula: SnipperFormulaId;
   onFormulaChange: (formula: SnipperFormulaId) => void;
   statsPayload: SnipperLevelStatsPayload | null;
+  enhancedBacktest?: EnhancedSnipperPayload | null;
   statsLoading: boolean;
 }
 
@@ -84,6 +110,7 @@ export function SnipperLevelsLadder({
   formula,
   onFormulaChange,
   statsPayload,
+  enhancedBacktest,
   statsLoading,
 }: SnipperLevelsLadderProps) {
   const lv = deriveSnipperRecord(record, SNIPPER_FACTOR, formula);
@@ -460,6 +487,74 @@ export function SnipperLevelsLadder({
                       <td className="px-3 py-2.5 text-right text-[#667085]">{row.bothInnerPct}%</td>
                       <td className="px-4 py-2.5 text-right text-[#1E2233]">
                         {row.closeInsidePct}%
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Enhanced Success-Ratio Filters Backtest */}
+      {enhancedBacktest && enhancedBacktest.results.length > 0 && (
+        <section className="bg-white border border-[#ECEDF0] rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[#ECEDF0] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-[#1E2233]">
+                SNIPPER Success-Ratio Upgrade Test ({enhancedBacktest.sessionsTested} {enhancedBacktest.symbol} Sessions)
+              </h3>
+              <p className="text-[11px] text-[#7C7E8C]">
+                Compares Base Classic Pivot against disciplined filters on real 15m candles ({enhancedBacktest.source === 'upstox_live' ? 'Upstox Live' : 'Yahoo Live'}).
+              </p>
+            </div>
+            <span className="text-[11px] font-semibold text-[#008B68] bg-[#ECFDF5] border border-[#A7F3D0] rounded-md px-2.5 py-1">
+              Recommended: {enhancedBacktest.results.find((r) => r.id === enhancedBacktest.bestVariantId)?.label ?? 'Base'}
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[780px] text-xs text-left">
+              <thead className="bg-[#F8F9FB] text-[#7C7E8C] border-b border-[#ECEDF0]">
+                <tr>
+                  <th className="px-4 py-2.5 font-medium">Rule Variant</th>
+                  <th className="px-3 py-2.5 font-medium text-right">Trades</th>
+                  <th className="px-3 py-2.5 font-medium text-right">W / L / BE</th>
+                  <th className="px-3 py-2.5 font-medium text-right">Win Rate</th>
+                  <th className="px-3 py-2.5 font-medium text-right">PF</th>
+                  <th className="px-3 py-2.5 font-medium text-right">Total R</th>
+                  <th className="px-3 py-2.5 font-medium text-right">Avg R</th>
+                  <th className="px-3 py-2.5 font-medium text-right">Max DD</th>
+                  <th className="px-4 py-2.5 font-medium text-right">Net ({enhancedBacktest.unit})</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F0F1F4] font-mono tabular-nums">
+                {enhancedBacktest.results.map((r) => {
+                  const isBest = r.id === enhancedBacktest.bestVariantId;
+                  return (
+                    <tr key={r.id} className={isBest ? 'bg-[#F4FCF9]' : 'hover:bg-[#F8F9FB]'}>
+                      <td className="px-4 py-2.5 font-sans">
+                        <div className="font-semibold text-[#1E2233] flex items-center gap-1.5">
+                          {r.label}
+                          {isBest && (
+                            <span className="text-[10px] font-bold text-[#008B68]">Best</span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-[#7C7E8C]">{r.rule}</div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right text-[#44475B]">{r.trades}</td>
+                      <td className="px-3 py-2.5 text-right text-[#667085]">{r.wins}/{r.losses}/{r.breakevens}</td>
+                      <td className="px-3 py-2.5 text-right font-bold text-[#1E2233]">{r.winRate}%</td>
+                      <td className="px-3 py-2.5 text-right text-[#44475B]">{r.profitFactor.toFixed(2)}</td>
+                      <td className={`px-3 py-2.5 text-right font-semibold ${r.totalR >= 0 ? 'text-[#008B68]' : 'text-[#C94126]'}`}>
+                        {r.totalR >= 0 ? '+' : ''}{r.totalR.toFixed(2)}R
+                      </td>
+                      <td className={`px-3 py-2.5 text-right ${r.avgR >= 0 ? 'text-[#008B68]' : 'text-[#C94126]'}`}>
+                        {r.avgR >= 0 ? '+' : ''}{r.avgR.toFixed(2)}R
+                      </td>
+                      <td className="px-3 py-2.5 text-right text-[#667085]">{r.maxDdR.toFixed(2)}R</td>
+                      <td className={`px-4 py-2.5 text-right font-semibold ${r.netPoints >= 0 ? 'text-[#008B68]' : 'text-[#C94126]'}`}>
+                        {r.netPoints >= 0 ? '+' : ''}{r.netPoints}
                       </td>
                     </tr>
                   );

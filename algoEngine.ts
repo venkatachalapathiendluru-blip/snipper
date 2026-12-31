@@ -2,12 +2,12 @@ import type { Express, Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { runStrategyAnalysis } from './src/engine/strategies';
-import { runBacktest } from './src/engine/backtester';
-import { closedHlcBars, detectHlcSignals, replayHlcSetups } from './src/engine/hlcReplay';
-import { getIstDateKey, getIstMinutesFromOpen, formatIstDateTime } from './src/engine/indicators';
-import { isSnipperTradingDate, type SnipperRecord } from './src/engine/snipper';
-import { detectCandlePatterns } from './src/engine/options';
+import { runStrategyAnalysis } from './src/engine/strategies.ts';
+import { runBacktest } from './src/engine/backtester.ts';
+import { closedHlcBars, detectHlcSignals, replayHlcSetups } from './src/engine/hlcReplay.ts';
+import { getIstDateKey, getIstMinutesFromOpen, formatIstDateTime } from './src/engine/indicators.ts';
+import { isSnipperTradingDate, type SnipperRecord } from './src/engine/snipper.ts';
+import { detectCandlePatterns } from './src/engine/options.ts';
 import {
   DEFAULT_ALGO_CONFIG,
   ALL_ALGO_STRATEGY_IDS,
@@ -23,14 +23,14 @@ import {
   type AlgoSummary,
   type PatternEvalRow,
   type StrategyEvalRow,
-} from './src/types/algo';
+} from './src/types/algo.ts';
 import {
   DEFAULT_STRATEGY_PARAMS,
   type Candle,
   type StrategyId,
   type StrategyParameters,
   type SymbolId,
-} from './src/types/trading';
+} from './src/types/trading.ts';
 
 export interface AlgoSymbolMeta {
   id: SymbolId;
@@ -62,7 +62,7 @@ export interface AlgoEngineDeps {
   stopPairAuto: () => void;
 }
 
-const VALID_SYMBOLS: SymbolId[] = ['NIFTY50', 'SENSEX', 'BANKNIFTY'];
+const VALID_SYMBOLS: SymbolId[] = ['NIFTY50', 'SENSEX', 'BANKNIFTY', 'CRUDEOIL'];
 const ATM_OPTION_DELTA = 0.52;
 const MAX_LOGS = 250;
 const MAX_POSITIONS = 200;
@@ -76,11 +76,18 @@ const clampNum = (v: unknown, min: number, max: number, fallback: number): numbe
 };
 const accessToken = () => process.env.UPSTOX_ACCESS_TOKEN?.trim() || '';
 
+const isCommoditySymbol = (symbol: SymbolId) =>
+  symbol === 'CRUDEOIL' || symbol === 'GOLD' || symbol === 'USDINR';
+
+const deltaForSymbol = (symbol: SymbolId) => (isCommoditySymbol(symbol) ? 1 : ATM_OPTION_DELTA);
+
 function strikeStepFor(symbol: SymbolId): number {
+  if (symbol === 'CRUDEOIL') return 1;
   return symbol === 'BANKNIFTY' || symbol === 'SENSEX' ? 100 : 50;
 }
 
 function estimateOptionPremium(spot: number, symbol: SymbolId): number {
+  if (symbol === 'CRUDEOIL') return round2(spot);
   const pct = symbol === 'BANKNIFTY' ? 0.0046 : symbol === 'SENSEX' ? 0.0048 : 0.0042;
   return Math.max(15, round2(spot * pct));
 }
@@ -90,12 +97,55 @@ function formatIstNowLabel(): string {
   return `${formatIstDateTime(nowSec)} IST`;
 }
 
-function isRegularMarketWindow(): { open: boolean; date: string; minutes: number } {
+function getIstClock(): { date: string; minutesOfDay: number; dayOfWeek: number } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date());
+  const pick = (t: string) => parts.find((p) => p.type === t)?.value ?? '00';
+  const date = `${pick('year')}-${pick('month')}-${pick('day')}`;
+  const hour = Number(pick('hour')) % 24;
+  const minute = Number(pick('minute'));
+  const dayOfWeek = new Date(`${date}T00:00:00.000Z`).getUTCDay();
+  return { date, minutesOfDay: hour * 60 + minute, dayOfWeek };
+}
+
+function isSymbolMarketOpen(symbol: SymbolId): {
+  open: boolean;
+  date: string;
+  minutes: number;
+  hoursLabel: string;
+} {
   const nowSec = Date.now() / 1000;
-  const date = getIstDateKey(nowSec);
+  const { date, minutesOfDay, dayOfWeek } = getIstClock();
+  if (isCommoditySymbol(symbol)) {
+    const isWeekday = dayOfWeek !== 0 && dayOfWeek !== 6;
+    const open = isWeekday && minutesOfDay >= 9 * 60 && minutesOfDay < 23 * 60 + 30;
+    return {
+      open,
+      date,
+      minutes: minutesOfDay - 9 * 60,
+      hoursLabel: '09:00–23:30 IST (Mon–Fri)',
+    };
+  }
   const minutes = getIstMinutesFromOpen(nowSec);
   const open = isSnipperTradingDate(date) && minutes >= 0 && minutes < 375;
-  return { open, date, minutes };
+  return {
+    open,
+    date,
+    minutes,
+    hoursLabel: '09:15–15:30 IST (NSE/BSE)',
+  };
+}
+
+function isRegularMarketWindow(): { open: boolean; date: string; minutes: number } {
+  const info = isSymbolMarketOpen('NIFTY50');
+  return { open: info.open, date: info.date, minutes: info.minutes };
 }
 
 async function fetchUpstoxJson<T>(url: string, token: string, timeoutMs = 5500): Promise<T | null> {
@@ -153,6 +203,19 @@ async function resolveOptionQuote(
 }> {
   const step = strikeStepFor(symbol);
   const atmStrike = Math.round(spot / step) * step;
+  if (isCommoditySymbol(symbol)) {
+    const futuresPrice = round2(spot);
+    return {
+      strike: atmStrike,
+      tradingSymbol: `${symbol} ${optionType === 'CE' ? 'LONG' : 'SHORT'} FUT (PAPER)`,
+      lotSize: meta.lotSize,
+      tickSize: meta.tickSize,
+      askPrice: futuresPrice,
+      ltp: futuresPrice,
+      priceSource: 'spot_delta_sim',
+      quoteFresh: true,
+    };
+  }
   const fallback = {
     strike: atmStrike,
     tradingSymbol: `${symbol} ${atmStrike} ${optionType} (SIM)`,
@@ -273,7 +336,15 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
             ? parsed.config!.enabledPatterns
             : [...ALL_CANDLE_PATTERN_TAGS],
         },
-        positions: Array.isArray(parsed.positions) ? parsed.positions.slice(0, MAX_POSITIONS) : [],
+        positions: Array.isArray(parsed.positions)
+          ? parsed.positions.slice(0, MAX_POSITIONS).map((p) => {
+              if (isCommoditySymbol(p.symbol) && p.brokerageRs > 20) {
+                const brokerageRs = 2;
+                return { ...p, brokerageRs, netPnlRs: round2(p.grossPnlRs - brokerageRs) };
+              }
+              return p;
+            })
+          : [],
         logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0, MAX_LOGS) : defaultState().logs,
         processedSignalIds: Array.isArray(parsed.processedSignalIds)
           ? parsed.processedSignalIds.slice(-MAX_PROCESSED_IDS)
@@ -380,13 +451,17 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
     const openToday = todayPositions.filter((p) => p.status === 'open');
     const allClosed = state.positions.filter((p) => p.status === 'closed');
 
-    const realizedPnlRs = round2(closedToday.reduce((sum, p) => sum + p.netPnlRs, 0));
-    const unrealizedPnlRs = round2(openToday.reduce((sum, p) => sum + p.netPnlRs, 0));
+    const closedInrToday = closedToday.filter((p) => !isCommoditySymbol(p.symbol));
+    const openInrToday = openToday.filter((p) => !isCommoditySymbol(p.symbol));
+    const allInrClosed = allClosed.filter((p) => !isCommoditySymbol(p.symbol));
+
+    const realizedPnlRs = round2(closedInrToday.reduce((sum, p) => sum + p.netPnlRs, 0));
+    const unrealizedPnlRs = round2(openInrToday.reduce((sum, p) => sum + p.netPnlRs, 0));
     const dailyPnlRs = round2(realizedPnlRs + unrealizedPnlRs);
     const winsToday = closedToday.filter((p) => p.netPnlRs > 0).length;
     const lossesToday = closedToday.filter((p) => p.netPnlRs < 0).length;
     const allWins = allClosed.filter((p) => p.netPnlRs > 0).length;
-    const cumulativePnlRs = round2(allClosed.reduce((sum, p) => sum + p.netPnlRs, 0));
+    const cumulativePnlRs = round2(allInrClosed.reduce((sum, p) => sum + p.netPnlRs, 0));
 
     const paperBalanceRs = round2(state.config.paperCapital + cumulativePnlRs + unrealizedPnlRs);
 
@@ -416,14 +491,15 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
   ) {
     const dir = pos.direction === 'long' ? 1 : -1;
     const spotPts = round2((exitSpot - pos.entrySpot) * dir);
+    const delta = deltaForSymbol(pos.symbol);
     const estOptionExit =
       optionPriceOverride !== undefined
         ? round2(Math.max(0.05, optionPriceOverride))
-        : round2(Math.max(0.05, pos.entryOptionPrice + spotPts * ATM_OPTION_DELTA));
+        : round2(Math.max(0.05, pos.entryOptionPrice + spotPts * delta));
     const optionPts = round2(estOptionExit - pos.entryOptionPrice);
     const grossPnlRs = round2(optionPts * pos.quantity);
     const netPnlRs = round2(grossPnlRs - pos.brokerageRs);
-    const riskPts = Math.max(0.5, Math.abs(pos.entrySpot - pos.initialStopSpot));
+    const riskPts = Math.max(isCommoditySymbol(pos.symbol) ? 0.05 : 0.5, Math.abs(pos.entrySpot - pos.initialStopSpot));
 
     pos.status = 'closed';
     pos.exitTime = Math.floor(Date.now() / 1000);
@@ -438,25 +514,31 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
     pos.rMultiple = round2(spotPts / riskPts);
 
     const sign = netPnlRs >= 0 ? '+' : '';
+    const currSym = isCommoditySymbol(pos.symbol) ? '$' : '₹';
     addLog(
       'trade',
-      `${pos.mode.toUpperCase()} EXIT · ${pos.symbol} ${pos.optionType} (${pos.strategyName}) closed via ${exitReason.replaceAll('_', ' ')} at spot ${round2(exitSpot)} · Net ${sign}₹${netPnlRs.toFixed(2)}`,
+      `${pos.mode.toUpperCase()} EXIT · ${pos.symbol} ${pos.optionType} (${pos.strategyName}) closed via ${exitReason.replaceAll('_', ' ')} at spot ${round2(exitSpot)} · Net ${sign}${currSym}${netPnlRs.toFixed(2)}`,
       pos.symbol,
       pos.strategyId
     );
   }
 
   function updateOpenPositionsWithSpot(symbol: SymbolId, latestSpot: number, marketMinutes: number, marketOpen: boolean) {
+    // Strictly refuse to evaluate SL / target / square-off exits when this symbol's exchange is closed.
+    if (!marketOpen) return;
+    const delta = deltaForSymbol(symbol);
+    const isComm = isCommoditySymbol(symbol);
+    const squareOffMin = isComm ? 14 * 60 + 15 : state.config.autoSquareOffMinutes; // 23:15 IST for MCX/NYMEX
     for (const pos of state.positions) {
       if (pos.status !== 'open' || pos.symbol !== symbol) continue;
       const dir = pos.direction === 'long' ? 1 : -1;
       const spotPts = round2((latestSpot - pos.entrySpot) * dir);
       pos.currentSpot = round2(latestSpot);
-      pos.currentOptionPrice = round2(Math.max(0.05, pos.entryOptionPrice + spotPts * ATM_OPTION_DELTA));
+      pos.currentOptionPrice = round2(Math.max(0.05, pos.entryOptionPrice + spotPts * delta));
       pos.points = spotPts;
       pos.grossPnlRs = round2((pos.currentOptionPrice - pos.entryOptionPrice) * pos.quantity);
       pos.netPnlRs = round2(pos.grossPnlRs - pos.brokerageRs);
-      const riskPts = Math.max(0.5, Math.abs(pos.entrySpot - pos.initialStopSpot));
+      const riskPts = Math.max(isComm ? 0.05 : 0.5, Math.abs(pos.entrySpot - pos.initialStopSpot));
       pos.rMultiple = round2(spotPts / riskPts);
 
       // Breakeven trailing stop at +1R
@@ -476,7 +558,7 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
         closePositionRecord(pos, pos.stopSpot, pos.breakevenArmed ? 'breakeven' : 'stop_loss');
       } else if (tpHit) {
         closePositionRecord(pos, pos.targetSpot, 'target');
-      } else if (marketOpen && marketMinutes >= state.config.autoSquareOffMinutes) {
+      } else if (marketMinutes >= squareOffMin) {
         closePositionRecord(pos, latestSpot, 'auto_squareoff');
       }
     }
@@ -639,6 +721,7 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
     minutes: number
   ) {
     if (!allowExecution || !state.config.armed) return;
+    if (!marketOpen) return;
     if (state.processedSignalIds.includes(candidate.id)) return;
     if (!candidate.isFresh) return;
 
@@ -670,7 +753,9 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
         return;
       }
     }
-    if (minutes < state.config.entryStartMinutes || minutes >= state.config.entryCutoffMinutes) {
+    const entryStart = isCommoditySymbol(candidate.symbol) ? 0 : state.config.entryStartMinutes;
+    const entryCutoff = isCommoditySymbol(candidate.symbol) ? 14 * 60 + 10 : state.config.entryCutoffMinutes;
+    if (minutes < entryStart || minutes >= entryCutoff) {
       addLog('skip', `Skipped ${candidate.symbol} ${candidate.optionType}: outside entry window.`, candidate.symbol, candidate.strategyId);
       state.processedSignalIds.push(candidate.id);
       return;
@@ -706,11 +791,14 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
       return;
     }
 
-    if (state.config.mode === 'paper') {
-      const slipSpot = candidate.direction === 'long' ? state.config.slippagePoints : -state.config.slippagePoints;
+    if (state.config.mode === 'paper' || isCommoditySymbol(candidate.symbol)) {
+      const delta = deltaForSymbol(candidate.symbol);
+      const isComm = isCommoditySymbol(candidate.symbol);
+      const slipPts = isComm ? 0.02 : state.config.slippagePoints;
+      const slipSpot = candidate.direction === 'long' ? slipPts : -slipPts;
       const entrySpot = round2(candidate.entrySpot + slipSpot);
-      const entryOpt = round2(opt.askPrice + Math.abs(state.config.slippagePoints) * ATM_OPTION_DELTA);
-      const slBuf = Math.max(0, state.config.slBufferPts);
+      const entryOpt = round2(opt.askPrice + Math.abs(slipPts) * delta);
+      const slBuf = isComm ? 0.05 : Math.max(0, state.config.slBufferPts);
       const bufferedStop = round2(
         candidate.direction === 'long' ? candidate.stopSpot - slBuf : candidate.stopSpot + slBuf
       );
@@ -740,8 +828,8 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
         breakevenArmed: false,
         status: 'open',
         grossPnlRs: 0,
-        brokerageRs: state.config.brokeragePerTrade,
-        netPnlRs: -state.config.brokeragePerTrade,
+        brokerageRs: isComm ? 2 : state.config.brokeragePerTrade,
+        netPnlRs: -(isComm ? 2 : state.config.brokeragePerTrade),
         points: 0,
         rMultiple: 0,
         signalReason: candidate.reason,
@@ -751,7 +839,7 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
       state.processedSignalIds.push(candidate.id);
       addLog(
         'trade',
-        `PAPER BUY · ${opt.tradingSymbol} ×${qty} at ₹${entryOpt.toFixed(2)} (${candidate.strategyName}) · Spot SL ${candidate.stopSpot} / Target ${candidate.targetSpot}`,
+        `PAPER BUY · ${opt.tradingSymbol} ×${qty} at ${isComm ? '$' : '₹'}${entryOpt.toFixed(2)} (${candidate.strategyName}) · Spot SL ${candidate.stopSpot} / Target ${candidate.targetSpot}`,
         candidate.symbol,
         candidate.strategyId
       );
@@ -848,20 +936,28 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
       const { open, date, minutes } = isRegularMarketWindow();
       const collected: AlgoCandidateSignal[] = [];
 
-      for (const symbol of state.config.symbols) {
+      const activeSymbolSet = new Set<SymbolId>(state.config.symbols);
+      for (const p of state.positions) {
+        if (p.status === 'open') activeSymbolSet.add(p.symbol);
+      }
+
+      for (const symbol of activeSymbolSet) {
         if (!deps.symbols[symbol]) continue;
+        const symWin = isSymbolMarketOpen(symbol);
         const { candles, source } = await deps.getCandles(symbol, state.config.timeframe);
         if (candles.length < 25) continue;
 
         const latestSpot = candles[candles.length - 1].close;
-        updateOpenPositionsWithSpot(symbol, latestSpot, minutes, open);
+        updateOpenPositionsWithSpot(symbol, latestSpot, symWin.minutes, symWin.open);
+
+        if (!state.config.symbols.includes(symbol)) continue;
 
         const symCandidates = await detectCandidatesForSymbol(symbol, candles, source);
         collected.push(...symCandidates);
 
-        if (allowExecution && state.config.armed && open) {
+        if (allowExecution && state.config.armed && symWin.open) {
           for (const cand of symCandidates.filter((c) => c.isFresh)) {
-            await executeCandidate(cand, true, open, date, minutes);
+            await executeCandidate(cand, true, symWin.open, symWin.date, symWin.minutes);
           }
         }
       }
@@ -880,9 +976,9 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
         state.config.dailyProfitLockRs > 0 &&
         summary.dailyPnlRs >= state.config.dailyProfitLockRs
       ) {
-        // Auto-lock profits for the day so discipline stays intact!
+        // Only auto-lock open paper positions whose markets are currently open!
         for (const p of state.positions) {
-          if (p.status === 'open' && p.mode === 'paper') {
+          if (p.status === 'open' && p.mode === 'paper' && isSymbolMarketOpen(p.symbol).open) {
             closePositionRecord(p, p.currentSpot, 'profit_lock');
           }
         }
@@ -896,9 +992,10 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
 
       lastCandidates = collected.sort((a, b) => b.time - a.time).slice(0, 12);
       state.lastScanAt = Math.floor(Date.now() / 1000);
-      state.lastScanNote = open
-        ? `Scanned ${state.config.symbols.length} indices · ${lastCandidates.length} signals detected.`
-        : `Market closed · Scanned latest real candles across ${state.config.symbols.length} indices (${lastCandidates.length} recent signals ready to review).`;
+      const anyOpen = state.config.symbols.some((s) => isSymbolMarketOpen(s).open);
+      state.lastScanNote = anyOpen
+        ? `Scanned ${state.config.symbols.length} instruments · ${lastCandidates.length} signals detected.`
+        : `All selected markets closed · Scanned latest real candles (${lastCandidates.length} recent signals ready to review).`;
 
       if (manualTrigger) {
         addLog('info', `Manual scan completed: ${state.lastScanNote}`);
@@ -923,6 +1020,13 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
     const acct = token
       ? await refreshAccountSnapshot(false)
       : { hasStaticIp: null, availableMargin: null, accountMask: '' };
+    const symbolMarketOpen: Record<string, boolean> = {};
+    const symbolMarketHours: Record<string, string> = {};
+    for (const s of VALID_SYMBOLS) {
+      const w = isSymbolMarketOpen(s);
+      symbolMarketOpen[s] = w.open;
+      symbolMarketHours[s] = w.hoursLabel;
+    }
     return {
       config: state.config,
       summary: computeSummary(),
@@ -932,6 +1036,8 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
       lastScanAt: state.lastScanAt,
       lastScanNote: state.lastScanNote,
       marketOpen: isRegularMarketWindow().open,
+      symbolMarketOpen,
+      symbolMarketHours,
       istLabel: formatIstNowLabel(),
       hasUpstoxToken: Boolean(token),
       hasStaticIp: acct.hasStaticIp,
@@ -1087,18 +1193,66 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
   });
 
   app.post('/api/algo/simulate-trade', async (req: Request, res: Response) => {
-    const candidateId = String((req.body as { candidateId?: string })?.candidateId ?? '');
-    const candidate =
-      lastCandidates.find((c) => c.id === candidateId) ?? lastCandidates[0];
+    const body = (req.body ?? {}) as { candidateId?: string; symbol?: string; forceAfterHours?: boolean };
+    const requestedSym = body.symbol ? String(body.symbol).toUpperCase() : undefined;
+    let candidate =
+      (body.candidateId ? lastCandidates.find((c) => c.id === body.candidateId) : undefined) ??
+      (requestedSym ? lastCandidates.find((c) => c.symbol === requestedSym) : undefined) ??
+      lastCandidates[0];
+
+    // Allow direct on-demand paper test for CRUDEOIL using latest live Yahoo candles!
+    if ((!candidate || (requestedSym && candidate.symbol !== requestedSym)) && requestedSym === 'CRUDEOIL') {
+      const { candles, source } = await deps.getCandles('CRUDEOIL', state.config.timeframe);
+      if (candles.length >= 25) {
+        const symCands = await detectCandidatesForSymbol('CRUDEOIL', candles, source);
+        candidate = symCands[0];
+        if (!candidate) {
+          const last = candles[candles.length - 1];
+          const prev = candles.slice(-16);
+          const hi = Math.max(...prev.map((c) => c.high));
+          const lo = Math.min(...prev.map((c) => c.low));
+          const mid = (hi + lo) / 2;
+          const isLong = last.close >= mid;
+          const risk = Math.max(0.25, round2((hi - lo) * 0.35));
+          candidate = {
+            id: `CRUDEOIL:live_paper:${last.time}:${isLong ? 'long' : 'short'}`,
+            symbol: 'CRUDEOIL',
+            strategyId: 'sniper',
+            strategyName: 'Crude Oil Classic Pivot (Paper Test)',
+            direction: isLong ? 'long' : 'short',
+            optionType: isLong ? 'CE' : 'PE',
+            time: last.time,
+            entrySpot: round2(last.close),
+            stopSpot: round2(isLong ? last.close - risk : last.close + risk),
+            targetSpot: round2(isLong ? last.close + risk * 1.8 : last.close - risk * 1.8),
+            riskPoints: risk,
+            rrRatio: 1.8,
+            reason: `Live CL=F ${isLong ? 'above' : 'below'} recent 16-bar midpoint (${round2(mid)})`,
+            source,
+            isFresh: true,
+          };
+        }
+      }
+    }
+
     if (!candidate) {
       res.status(404).json({ error: 'No detected signal available. Run Scan Now first.' });
       return;
     }
+
+    const symWindow = isSymbolMarketOpen(candidate.symbol);
+    if (!symWindow.open && !body.forceAfterHours) {
+      res.status(409).json({
+        error: `Market is closed for ${candidate.symbol} (${symWindow.hoursLabel}). New entries are locked until market opens.`,
+      });
+      return;
+    }
+
     if (state.positions.some((p) => p.status === 'open' && p.symbol === candidate.symbol)) {
       res.status(409).json({ error: `Close the open ${candidate.symbol} paper position first.` });
       return;
     }
-    const { date } = isRegularMarketWindow();
+    const { date } = symWindow;
     const meta = deps.symbols[candidate.symbol];
     const opt = await resolveOptionQuote(
       accessToken(),
@@ -1109,7 +1263,9 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
       date
     );
     const qty = opt.lotSize * state.config.lots;
-    const entryOpt = round2(opt.askPrice + Math.abs(state.config.slippagePoints) * ATM_OPTION_DELTA);
+    const delta = deltaForSymbol(candidate.symbol);
+    const slipPts = isCommoditySymbol(candidate.symbol) ? 0.02 : state.config.slippagePoints;
+    const entryOpt = round2(opt.askPrice + Math.abs(slipPts) * delta);
     const pos: AlgoPosition = {
       id: `sim-${randomUUID().slice(0, 8)}`,
       sessionDate: date,
@@ -1136,8 +1292,8 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
       breakevenArmed: false,
       status: 'open',
       grossPnlRs: 0,
-      brokerageRs: state.config.brokeragePerTrade,
-      netPnlRs: -state.config.brokeragePerTrade,
+      brokerageRs: isCommoditySymbol(candidate.symbol) ? 2 : state.config.brokeragePerTrade,
+      netPnlRs: -(isCommoditySymbol(candidate.symbol) ? 2 : state.config.brokeragePerTrade),
       points: 0,
       rMultiple: 0,
       signalReason: candidate.reason,
@@ -1146,7 +1302,7 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
     state.positions.unshift(pos);
     addLog(
       'trade',
-      `PAPER TEST ENTRY · ${opt.tradingSymbol} ×${qty} at ₹${entryOpt.toFixed(2)} (${candidate.strategyName}) · Spot SL ${candidate.stopSpot} / Tgt ${candidate.targetSpot}`,
+      `PAPER TEST ENTRY · ${opt.tradingSymbol} ×${qty} at ${isCommoditySymbol(candidate.symbol) ? '$' : '₹'}${entryOpt.toFixed(2)} (${candidate.strategyName}) · Spot SL ${candidate.stopSpot} / Tgt ${candidate.targetSpot}`,
       candidate.symbol,
       candidate.strategyId
     );
@@ -1155,7 +1311,8 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
   });
 
   app.post('/api/algo/close-position', async (req: Request, res: Response) => {
-    const id = String((req.body as { id?: string })?.id ?? '');
+    const body = (req.body ?? {}) as { id?: string; forceAfterHours?: boolean };
+    const id = String(body.id ?? '');
     const pos = state.positions.find((p) => p.id === id && p.status === 'open');
     if (!pos) {
       res.status(404).json({ error: 'Open position not found.' });
@@ -1163,6 +1320,13 @@ export function mountAlgoEngine(app: Express, deps: AlgoEngineDeps) {
     }
     if (pos.mode === 'live') {
       res.status(400).json({ error: 'Live broker positions must be closed directly in Upstox for safety.' });
+      return;
+    }
+    const symWindow = isSymbolMarketOpen(pos.symbol);
+    if (!symWindow.open && !body.forceAfterHours) {
+      res.status(409).json({
+        error: `Market is closed for ${pos.symbol} (${symWindow.hoursLabel}). Exits are locked until market opens.`,
+      });
       return;
     }
     closePositionRecord(pos, pos.currentSpot, 'manual_close');

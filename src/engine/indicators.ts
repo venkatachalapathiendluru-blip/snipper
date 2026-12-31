@@ -1,4 +1,4 @@
-import type { Candle } from '../types/trading';
+import type { Candle } from '../types/trading.ts';
 
 export function computeEMA(values: number[], period: number): Array<number | null> {
   const result: Array<number | null> = new Array(values.length).fill(null);

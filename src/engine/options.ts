@@ -7,8 +7,8 @@ import type {
   OptionLeg,
   OptionStrikeRow,
   SymbolId,
-} from '../types/trading';
-import { SYMBOL_CATALOG } from '../types/trading';
+} from '../types/trading.ts';
+import { SYMBOL_CATALOG } from '../types/trading.ts';
 
 const RISK_FREE_RATE = 0.068; // Realistic Indian 91-day T-bill yield proxy
 

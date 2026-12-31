@@ -728,6 +728,19 @@
     "inputDate": "2026-12-23"
   },
   {
+    "id": "NIFTY50:2026-12-24",
+    "symbol": "NIFTY50",
+    "date": "2026-12-24",
+    "high": 25526,
+    "low": 25312,
+    "close": 25526,
+    "fundFlow": 25500,
+    "ceStrike": 25600,
+    "peStrike": 25400,
+    "ce": 87,
+    "pe": 89
+  },
+  {
     "id": "SENSEX:2026-12-24",
     "symbol": "SENSEX",
     "date": "2026-12-24",
@@ -756,6 +769,20 @@
     "pe": 290.25
   },
   {
+    "id": "NIFTY50:2026-12-28",
+    "symbol": "NIFTY50",
+    "date": "2026-12-28",
+    "inputDate": "2026-12-24",
+    "high": 25496.25,
+    "low": 25253,
+    "close": 25280.4,
+    "fundFlow": 25300,
+    "ceStrike": 25400,
+    "peStrike": 25200,
+    "ce": 56.4,
+    "pe": 72.55
+  },
+  {
     "id": "SENSEX:2026-12-28",
     "symbol": "SENSEX",
     "date": "2026-12-28",
@@ -770,30 +797,59 @@
     "pe": 483.05
   },
   {
-    "id": "NIFTY50:2026-12-24",
-    "symbol": "NIFTY50",
-    "date": "2026-12-24",
-    "high": 25526,
-    "low": 25312,
-    "close": 25526,
-    "fundFlow": 25500,
-    "ceStrike": 25600,
-    "peStrike": 25400,
-    "ce": 87,
-    "pe": 89
+    "id": "BANKNIFTY:2026-12-31",
+    "symbol": "BANKNIFTY",
+    "date": "2026-12-31",
+    "inputDate": "2026-12-30",
+    "high": 63366.25,
+    "low": 62397.25,
+    "close": 62653.45,
+    "fundFlow": 62700,
+    "ceStrike": 62800,
+    "peStrike": 62600,
+    "ce": 1090.95,
+    "pe": 871.45
   },
   {
-    "id": "NIFTY50:2026-12-28",
+    "id": "CRUDEOIL:2026-12-31",
+    "symbol": "CRUDEOIL",
+    "date": "2026-12-31",
+    "inputDate": "2026-12-30",
+    "high": 81.18,
+    "low": 78.66,
+    "close": 78.93,
+    "fundFlow": 79,
+    "ceStrike": 80,
+    "peStrike": 78,
+    "ce": 0.59,
+    "pe": 0.59
+  },
+  {
+    "id": "NIFTY50:2026-12-31",
     "symbol": "NIFTY50",
-    "date": "2026-12-28",
-    "inputDate": "2026-12-24",
-    "high": 25496.25,
-    "low": 25253,
-    "close": 25280.4,
-    "fundFlow": 25300,
-    "ceStrike": 25400,
-    "peStrike": 25200,
-    "ce": 56.4,
-    "pe": 72.55
+    "date": "2026-12-31",
+    "inputDate": "2026-12-30",
+    "high": 25496.3,
+    "low": 25027.25,
+    "close": 25078.65,
+    "fundFlow": 25100,
+    "ceStrike": 25200,
+    "peStrike": 25000,
+    "ce": 120,
+    "pe": 98.15
+  },
+  {
+    "id": "SENSEX:2026-12-31",
+    "symbol": "SENSEX",
+    "date": "2026-12-31",
+    "inputDate": "2026-12-30",
+    "high": 82940.27,
+    "low": 81465.57,
+    "close": 81546.42,
+    "fundFlow": 81500,
+    "ceStrike": 81600,
+    "peStrike": 81400,
+    "ce": 299.8,
+    "pe": 118.9
   }
 ]

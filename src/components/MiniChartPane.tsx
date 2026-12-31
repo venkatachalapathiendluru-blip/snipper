@@ -14,7 +14,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight, Maximize2 } from 'lucide-react';
 import { SYMBOL_CATALOG, type Candle, type SymbolId, type TimeframeId } from '../types/trading';
 import {
   computeLastNDaysLevels,
@@ -268,6 +268,27 @@ export function MiniChartPane({
     };
   }, [sym, tf, contractKey]);
 
+  const handleFitPane = useCallback(() => {
+    const chart = chartRef.current;
+    if (!chart || candles.length === 0) return;
+    chart.priceScale('right').setAutoScale(true);
+    seriesRef.current?.priceScale().setAutoScale(true);
+    chart.priceScale('right').applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.14, bottom: 0.22 },
+    });
+    chart.priceScale('vol').applyOptions({
+      autoScale: true,
+      visible: false,
+      scaleMargins: { top: 0.8, bottom: 0 },
+    });
+    chart.timeScale().setVisibleLogicalRange({
+      from: Math.max(0, candles.length - 85),
+      to: candles.length + 5,
+    });
+    requestAnimationFrame(drawProfiles);
+  }, [candles.length, drawProfiles]);
+
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -285,12 +306,13 @@ export function MiniChartPane({
         horzLines: { color: '#F3F4F6' },
       },
       crosshair: { mode: CrosshairMode.Normal },
-      rightPriceScale: { borderColor: '#ECEDF0', scaleMargins: { top: 0.14, bottom: 0.22 } },
+      rightPriceScale: { autoScale: true, borderColor: '#ECEDF0', scaleMargins: { top: 0.14, bottom: 0.22 } },
       timeScale: { borderColor: '#ECEDF0', timeVisible: true, secondsVisible: false, rightOffset: 6 },
       handleScroll: { mouseWheel: true, pressedMouseMove: true },
       handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
     });
     const series = chart.addSeries(CandlestickSeries, {
+      priceScaleId: 'right',
       upColor: '#00B386',
       downColor: '#EB5B3C',
       borderVisible: false,
@@ -343,47 +365,66 @@ export function MiniChartPane({
     if (!series || !vol || !chart || candles.length === 0) return;
 
     const shift = (t: number) => (t + IST_OFFSET_SEC) as UTCTimestamp;
+    const seen = new Set<number>();
+    const clean = candles
+      .filter((c) => Number.isFinite(c.time) && Number.isFinite(c.open) && Number.isFinite(c.high) && Number.isFinite(c.low) && Number.isFinite(c.close) && c.high > 0)
+      .sort((a, b) => a.time - b.time)
+      .filter((c) => {
+        const ts = Number(shift(c.time));
+        if (seen.has(ts)) return false;
+        seen.add(ts);
+        return true;
+      });
+    if (clean.length === 0) return;
 
-    series.setData(
-      candles.map((c) => ({
-        time: shift(c.time),
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      }))
-    );
-
-    if (showMarkings) {
-      vol.setData(
-        candles.map((c, idx) => {
-          const start = Math.max(0, idx - 19);
-          let sum = 0;
-          let count = 0;
-          for (let k = start; k <= idx; k++) {
-            const v = candles[k].volume;
-            if (v > 0) {
-              sum += v;
-              count += 1;
-            }
-          }
-          const avg = count > 0 ? sum / count : 0;
-          const isSpike = avg > 0 && c.volume >= avg * 1.6;
-          const isUp = c.close >= c.open;
-          return {
-            time: shift(c.time),
-            value: c.volume,
-            color: isSpike
-              ? isUp
-                ? '#047857'
-                : '#DC2626'
-              : isUp
-              ? 'rgba(0, 179, 134, 0.45)'
-              : 'rgba(235, 91, 60, 0.42)',
-          };
-        })
+    try {
+      series.setData(
+        clean.map((c) => ({
+          time: shift(c.time),
+          open: c.open,
+          high: Math.max(c.open, c.close, c.high, c.low),
+          low: Math.min(c.open, c.close, c.high, c.low),
+          close: c.close,
+        }))
       );
-    } else {
+    } catch {
+      return;
+    }
+
+    try {
+      if (showMarkings) {
+        vol.setData(
+          clean.map((c, idx) => {
+            const start = Math.max(0, idx - 19);
+            let sum = 0;
+            let count = 0;
+            for (let k = start; k <= idx; k++) {
+              const v = clean[k].volume;
+              if (v > 0) {
+                sum += v;
+                count += 1;
+              }
+            }
+            const avg = count > 0 ? sum / count : 0;
+            const isSpike = avg > 0 && c.volume >= avg * 1.6;
+            const isUp = c.close >= c.open;
+            return {
+              time: shift(c.time),
+              value: Number.isFinite(c.volume) && c.volume >= 0 ? c.volume : 0,
+              color: isSpike
+                ? isUp
+                  ? '#047857'
+                  : '#DC2626'
+                : isUp
+                ? 'rgba(0, 179, 134, 0.45)'
+                : 'rgba(235, 91, 60, 0.42)',
+            };
+          })
+        );
+      } else {
+        vol.setData([]);
+      }
+    } catch {
       vol.setData([]);
     }
 
@@ -391,7 +432,7 @@ export function MiniChartPane({
     hlLinesRef.current = [];
 
     if (showMarkings) {
-      const levels = computeLastNDaysLevels(candles, 2);
+      const levels = computeLastNDaysLevels(clean, 2);
       const today = levels[0];
       if (today) {
         hlLinesRef.current.push(
@@ -414,45 +455,83 @@ export function MiniChartPane({
         );
       }
 
-      const patterns = detectCandlePatterns(candles)
+      // Deduplicate strictly: max 1 marker per candle timestamp (Trap priority 2 > Pattern 1)
+      const markerByTime = new Map<number, { priority: number; marker: SeriesMarker<Time> }>();
+      const putMarker = (tsSec: number, priority: number, marker: SeriesMarker<Time>) => {
+        const existing = markerByTime.get(tsSec);
+        if (!existing || priority > existing.priority) {
+          markerByTime.set(tsSec, { priority, marker });
+        }
+      };
+
+      detectCandlePatterns(clean)
         .filter((p) => p.bias !== 'neutral')
-        .slice(-10)
-        .map<SeriesMarker<Time>>((p) => ({
-          time: shift(p.time),
-          position: p.bias === 'bullish' ? 'belowBar' : 'aboveBar',
-          color: p.bias === 'bullish' ? '#00B386' : '#EB5B3C',
-          shape: p.bias === 'bullish' ? 'arrowUp' : 'arrowDown',
-          text: p.shortTag,
-          size: 1,
-        }));
+        .slice(-8)
+        .forEach((p) => {
+          putMarker(p.time, 1, {
+            time: shift(p.time),
+            position: p.bias === 'bullish' ? 'belowBar' : 'aboveBar',
+            color: p.bias === 'bullish' ? '#00B386' : '#EB5B3C',
+            shape: p.bias === 'bullish' ? 'arrowUp' : 'arrowDown',
+            text: p.shortTag,
+            size: 1,
+          });
+        });
 
-      const traps = detectCandleTraps(candles)
-        .slice(-6)
-        .map<SeriesMarker<Time>>((tr) => ({
-          time: shift(tr.time),
-          position: tr.type === 'bear_trap' ? 'belowBar' : 'aboveBar',
-          color: tr.type === 'bear_trap' ? '#0D9488' : '#D97706',
-          shape: 'circle',
-          text: tr.shortTag,
-          size: 1,
-        }));
+      detectCandleTraps(clean)
+        .slice(-5)
+        .forEach((tr) => {
+          putMarker(tr.time, 2, {
+            time: shift(tr.time),
+            position: tr.type === 'bear_trap' ? 'belowBar' : 'aboveBar',
+            color: tr.type === 'bear_trap' ? '#0D9488' : '#D97706',
+            shape: 'circle',
+            text: tr.type === 'bear_trap' ? 'BT' : 'ST',
+            size: 1,
+          });
+        });
 
-      const combined = [...patterns, ...traps].sort((a, b) => Number(a.time) - Number(b.time));
-      markersRef.current?.setMarkers(combined);
+      try {
+        const combined = Array.from(markerByTime.values())
+          .map((e) => e.marker)
+          .filter((m) => seen.has(Number(m.time)))
+          .sort((a, b) => Number(a.time) - Number(b.time));
+        markersRef.current?.setMarkers(combined);
+      } catch {
+        markersRef.current?.setMarkers([]);
+      }
     } else {
       markersRef.current?.setMarkers([]);
     }
 
-    const key = `${sym}:${tf}`;
+    const key = `${contractKey ?? sym}:${tf}`;
     if (lastKeyRef.current !== key) {
       lastKeyRef.current = key;
-      chart.timeScale().setVisibleLogicalRange({
-        from: Math.max(0, candles.length - 85),
-        to: candles.length + 5,
-      });
+      const unlockAndFit = () => {
+        if (chartRef.current !== chart) return;
+        chart.priceScale('right').setAutoScale(true);
+        series.priceScale().setAutoScale(true);
+        chart.priceScale('right').applyOptions({
+          autoScale: true,
+          scaleMargins: { top: 0.14, bottom: 0.22 },
+        });
+        chart.priceScale('vol').applyOptions({
+          autoScale: true,
+          visible: false,
+          scaleMargins: { top: 0.8, bottom: 0 },
+        });
+        chart.timeScale().setVisibleLogicalRange({
+          from: Math.max(0, clean.length - 85),
+          to: clean.length + 5,
+        });
+        drawProfiles();
+      };
+      unlockAndFit();
+      requestAnimationFrame(unlockAndFit);
+    } else {
+      requestAnimationFrame(drawProfiles);
     }
-    requestAnimationFrame(drawProfiles);
-  }, [candles, sym, tf, showMarkings, paneFrvp, paneSvp, drawProfiles]);
+  }, [candles, sym, tf, contractKey, showMarkings, paneFrvp, paneSvp, drawProfiles]);
 
   const last = candles[candles.length - 1];
   const prev = candles[candles.length - 2];
@@ -498,6 +577,8 @@ export function MiniChartPane({
               value={sym}
               onChange={(e) => {
                 // Independent per-pane symbol change (never overwrites Chart #1!)
+                setCandles([]);
+                setContractError(null);
                 setSym(e.target.value as SymbolId);
               }}
               aria-label={`Chart ${paneIndex} symbol`}
@@ -558,6 +639,17 @@ export function MiniChartPane({
               {formatPrice(last.close)}
             </span>
           )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleFitPane();
+            }}
+            title="Auto-scale price & reset zoom on this pane"
+            className="px-1 py-0.5 rounded text-[9px] font-sans font-semibold text-[#667085] hover:text-[#008B68] hover:bg-[#EBFCF7] cursor-pointer"
+          >
+            <Maximize2 className="w-3 h-3" />
+          </button>
           {onPromoteToMain && (
             <button
               type="button"
@@ -576,9 +668,9 @@ export function MiniChartPane({
       <div className="relative flex-1 min-h-0 w-full">
         <div ref={hostRef} className="absolute inset-0 w-full h-full" />
         <canvas ref={canvasRef} className="absolute inset-0 w-full h-full pointer-events-none z-10" />
-        {contractKey && candles.length === 0 && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center bg-white/85 text-[11px] text-[#667085]">
-            {contractError ?? 'Loading option candles…'}
+        {candles.length === 0 && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-white/90 text-[11px] text-[#667085]">
+            {contractError ?? (contractKey ? 'Loading option candles…' : `Loading ${SYMBOL_CATALOG[sym].shortName}…`)}
           </div>
         )}
       </div>

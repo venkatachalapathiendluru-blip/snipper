@@ -7,9 +7,9 @@ import type {
   StrategyParameters,
   StrategySignal,
   TradeRecord,
-} from '../types/trading';
-import { STRATEGY_META } from '../types/trading';
-import { getIstDateKey, getIstMinutesFromOpen } from './indicators';
+} from '../types/trading.ts';
+import { STRATEGY_META } from '../types/trading.ts';
+import { getIstDateKey, getIstMinutesFromOpen } from './indicators.ts';
 
 const INTRADAY_SQUAREOFF_MINUTES = 360; // 15:15 IST (matches Algo Desk autoSquareOffMinutes)
 

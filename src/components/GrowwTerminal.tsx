@@ -49,6 +49,7 @@ import {
   Check,
   BarChart3,
   Layers,
+  Keyboard,
 } from 'lucide-react';
 import {
   ALL_SYMBOL_IDS,
@@ -378,9 +379,9 @@ export function GrowwTerminal({
   const [frvpAnchorStart, setFrvpAnchorStart] = useState<number | null>(null);
   const [frvpRange, setFrvpRange] = useState<{ from: number; to: number } | null>(null);
   const [visibleRange, setVisibleRange] = useState<{ from: number; to: number }>({ from: 0, to: 115 });
-  const [instantTrade, setInstantTrade] = useState(false);
-  const [instantLots, setInstantLots] = useState(1);
-  const [instantNotice, setInstantNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [chartAxisWidth, setChartAxisWidth] = useState<number>(62);
+  const [chainStrikeScope, setChainStrikeScope] = useState<'atm6' | 'all'>('all');
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
   const indicatorsMenuRef = useRef<HTMLDivElement>(null);
   const [symbolMenuOpen, setSymbolMenuOpen] = useState(false);
@@ -391,7 +392,7 @@ export function GrowwTerminal({
   const [hoveredCandle, setHoveredCandle] = useState<Candle | null>(null);
   const [istClock, setIstClock] = useState('');
 
-  // ESC exits fullscreen; F toggles fullscreen hide-all mode (ignoring form inputs)
+  // Pro-trader keyboard shortcuts (ignores form inputs & modifier keys)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -401,11 +402,22 @@ export function GrowwTerminal({
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable);
-      if (e.key === 'Escape' && fullscreen) {
-        onFullscreenChange?.(false);
-        return;
+      if (e.key === 'Escape') {
+        if (shortcutsOpen) {
+          setShortcutsOpen(false);
+          return;
+        }
+        if (fullscreen) {
+          onFullscreenChange?.(false);
+          return;
+        }
       }
-      if (!isFormField && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'f' || e.key === 'F')) {
+      if (isFormField || e.metaKey || e.ctrlKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+      } else if (k === 'f') {
         e.preventDefault();
         onFullscreenChange?.(!fullscreen);
         window.setTimeout(() => {
@@ -415,11 +427,52 @@ export function GrowwTerminal({
           }
           requestAnimationFrame(drawOverlays);
         }, 120);
+      } else if (k === 'p') {
+        e.preventDefault();
+        setPlainMode((v) => !v);
+      } else if (k === 's') {
+        e.preventDefault();
+        setShowSvp((v) => !v);
+      } else if (k === 'r') {
+        e.preventDefault();
+        setShowRsi((v) => !v);
+      } else if (k === 't') {
+        e.preventDefault();
+        setShowTraps((v) => !v);
+      } else if (k === 'o') {
+        e.preventDefault();
+        setShowOrb((v) => !v);
+      } else if (k === 'v') {
+        e.preventDefault();
+        onToggleOverlay('fvg');
+      } else if (e.key === '1') {
+        onTimeframeChange('5m');
+      } else if (e.key === '2') {
+        onTimeframeChange('15m');
+      } else if (e.key === '3') {
+        onTimeframeChange('1h');
+      } else if (e.key === '4') {
+        onTimeframeChange('1d');
+      } else if (e.key === '0' || e.key === 'Home') {
+        e.preventDefault();
+        chartRef.current?.priceScale('right').setAutoScale(true);
+        candleSeriesRef.current?.priceScale().setAutoScale(true);
+        chartRef.current?.priceScale('right').applyOptions({
+          autoScale: true,
+          scaleMargins: { top: 0.1, bottom: 0.18 },
+        });
+        chartRef.current?.priceScale('volume').applyOptions({
+          autoScale: true,
+          visible: false,
+          scaleMargins: { top: 0.78, bottom: 0 },
+        });
+        chartRef.current?.timeScale().fitContent();
+        requestAnimationFrame(drawOverlays);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [fullscreen, onFullscreenChange]);
+  }, [fullscreen, shortcutsOpen, onFullscreenChange, onTimeframeChange, onToggleOverlay]);
 
   // Close layout & fundflow dropdowns on outside click or Escape
   useEffect(() => {
@@ -606,6 +659,8 @@ export function GrowwTerminal({
   const [draftCurvePoints, setDraftCurvePoints] = useState<ManualDrawingPoint[]>([]);
   const undoStackRef = useRef<ManualDrawing[][]>([]);
   const redoStackRef = useRef<ManualDrawing[][]>([]);
+  const drawingsRef = useRef<ManualDrawing[]>([]);
+  const textEditUndoArmedRef = useRef<string | null>(null);
   const [, setHistoryTick] = useState(0);
   const dragStateRef = useRef<{
     id: string;
@@ -615,20 +670,29 @@ export function GrowwTerminal({
     startX: number;
     startY: number;
     original: ManualDrawing;
+    snapshot: ManualDrawing[];
     moved: boolean;
   } | null>(null);
   const [isDraggingDrawing, setIsDraggingDrawing] = useState(false);
+
+  useEffect(() => {
+    drawingsRef.current = drawings;
+  }, [drawings]);
 
   const storageKey = `niftydesk_drawings_${symbol}`;
   useEffect(() => {
     try {
       const raw = window.localStorage.getItem(storageKey);
-      setDrawings(raw ? (JSON.parse(raw) as ManualDrawing[]) : []);
+      const parsed = raw ? (JSON.parse(raw) as ManualDrawing[]) : [];
+      drawingsRef.current = parsed;
+      setDrawings(parsed);
     } catch {
+      drawingsRef.current = [];
       setDrawings([]);
     }
     undoStackRef.current = [];
     redoStackRef.current = [];
+    textEditUndoArmedRef.current = null;
     setHistoryTick((t) => t + 1);
     setDraftStart(null);
     setDraftCursor(null);
@@ -637,6 +701,7 @@ export function GrowwTerminal({
   }, [storageKey]);
 
   const saveDrawingsToStorage = (next: ManualDrawing[]) => {
+    drawingsRef.current = next;
     setDrawings(next);
     try {
       window.localStorage.setItem(storageKey, JSON.stringify(next));
@@ -647,7 +712,7 @@ export function GrowwTerminal({
 
   const persistDrawings = (next: ManualDrawing[], recordUndo = true) => {
     if (recordUndo) {
-      undoStackRef.current = [...undoStackRef.current.slice(-49), drawings];
+      undoStackRef.current = [...undoStackRef.current.slice(-49), drawingsRef.current];
       redoStackRef.current = [];
       setHistoryTick((t) => t + 1);
     }
@@ -657,7 +722,8 @@ export function GrowwTerminal({
   const handleUndoDrawing = () => {
     if (undoStackRef.current.length === 0) return;
     const prev = undoStackRef.current.pop()!;
-    redoStackRef.current = [...redoStackRef.current.slice(-49), drawings];
+    redoStackRef.current = [...redoStackRef.current.slice(-49), drawingsRef.current];
+    textEditUndoArmedRef.current = null;
     setHistoryTick((t) => t + 1);
     saveDrawingsToStorage(prev);
     setSelectedDrawingId(null);
@@ -666,7 +732,8 @@ export function GrowwTerminal({
   const handleRedoDrawing = () => {
     if (redoStackRef.current.length === 0) return;
     const next = redoStackRef.current.pop()!;
-    undoStackRef.current = [...undoStackRef.current.slice(-49), drawings];
+    undoStackRef.current = [...undoStackRef.current.slice(-49), drawingsRef.current];
+    textEditUndoArmedRef.current = null;
     setHistoryTick((t) => t + 1);
     saveDrawingsToStorage(next);
     setSelectedDrawingId(null);
@@ -677,15 +744,19 @@ export function GrowwTerminal({
 
   const selectedDrawing = drawings.find((d) => d.id === selectedDrawingId) ?? null;
 
-  const updateSelectedDrawing = (patch: Partial<Pick<ManualDrawing, 'color' | 'text'>>) => {
+  const updateSelectedDrawing = (patch: Partial<Pick<ManualDrawing, 'color' | 'text'>>, recordUndo = true) => {
     if (!selectedDrawingId) return;
-    persistDrawings(drawings.map((d) => (d.id === selectedDrawingId ? { ...d, ...patch } : d)));
+    persistDrawings(
+      drawingsRef.current.map((d) => (d.id === selectedDrawingId ? { ...d, ...patch } : d)),
+      recordUndo
+    );
   };
 
   const deleteSelectedDrawing = () => {
     if (!selectedDrawingId) return;
-    persistDrawings(drawings.filter((d) => d.id !== selectedDrawingId));
+    persistDrawings(drawingsRef.current.filter((d) => d.id !== selectedDrawingId));
     setSelectedDrawingId(null);
+    textEditUndoArmedRef.current = null;
   };
 
   const commitDraftCurve = () => {
@@ -1004,62 +1075,28 @@ export function GrowwTerminal({
     [chain.rows]
   );
 
-  // Instant 1-click option trade executor (fires live Upstox market order when Instant Trade is ON)
-  const executeInstantTrade = async (
-    strike: number,
-    optionType: 'CE' | 'PE',
-    side: 'BUY' | 'SELL'
-  ) => {
-    const row = chain.rows.find((r) => r.strike === strike) ?? selectedRow;
-    const leg = optionType === 'CE' ? row.ce : row.pe;
-    if (!leg.instrumentKey) {
-      setInstantNotice({ ok: false, text: `No live Upstox key for ${strike} ${optionType}. Connect Upstox on SNIPPER tab.` });
-      window.setTimeout(() => setInstantNotice(null), 4000);
-      return;
+  // Compute ATM Straddle expected move & filtered Option Chain rows (±6 ATM or All)
+  const chainInsights = useMemo(() => {
+    const atmIdx = chain.rows.findIndex((r) => r.isAtm || r.strike === chain.atmStrike);
+    const atmRow = atmIdx >= 0 ? chain.rows[atmIdx] : chain.rows[Math.floor(chain.rows.length / 2)];
+    const straddle = atmRow ? Math.max(0, atmRow.ce.ltp + atmRow.pe.ltp) : 0;
+    const expectedLow = spotPrice > 0 && straddle > 0 ? spotPrice - straddle : 0;
+    const expectedHigh = spotPrice > 0 && straddle > 0 ? spotPrice + straddle : 0;
+    const expectedPct = spotPrice > 0 && straddle > 0 ? (straddle / spotPrice) * 100 : 0;
+    let visibleRows = chain.rows;
+    if (chainStrikeScope === 'atm6' && atmIdx >= 0) {
+      visibleRows = chain.rows.slice(Math.max(0, atmIdx - 6), Math.min(chain.rows.length, atmIdx + 7));
     }
-    const qty = Math.max(1, instantLots) * activeLotSize;
-    try {
-      const resp = await fetch('/api/upstox/order', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          confirmed: true,
-          instrumentToken: leg.instrumentKey,
-          quantity: qty,
-          transactionType: side,
-          orderType: 'MARKET',
-          product: 'I',
-          price: 0,
-        }),
-      });
-      const json = (await resp.json()) as { ok?: boolean; orderId?: string; error?: string };
-      if (!resp.ok || !json.ok) {
-        setInstantNotice({ ok: false, text: json.error ?? 'Order rejected by Upstox.' });
-      } else {
-        setInstantNotice({
-          ok: true,
-          text: `${side} ${qty} ${strike} ${optionType} sent (#${json.orderId ?? 'OK'})`,
-        });
-        loadAccountData();
-      }
-    } catch {
-      setInstantNotice({ ok: false, text: 'Network error sending instant order.' });
-    }
-    window.setTimeout(() => setInstantNotice(null), 4500);
-  };
+    return { atmRow, straddle, expectedLow, expectedHigh, expectedPct, visibleRows };
+  }, [chain.rows, chain.atmStrike, spotPrice, chainStrikeScope]);
 
-  // Open Order Ticket helper (routes to instant execution when Instant Mode is ON)
+  // Open Order Ticket helper (used by Signals tab for safe review before any paper/live order)
   const openOrderTicket = (
     strike: number,
     optionType: 'CE' | 'PE',
     side: 'BUY' | 'SELL',
-    extra?: { suggestedSl?: number; suggestedTarget?: number; signalReason?: string },
-    bypassInstant = false
+    extra?: { suggestedSl?: number; suggestedTarget?: number; signalReason?: string }
   ) => {
-    if (instantTrade && !bypassInstant && !extra?.suggestedSl) {
-      void executeInstantTrade(strike, optionType, side);
-      return;
-    }
     const row = chain.rows.find((r) => r.strike === strike) ?? selectedRow;
     const leg = optionType === 'CE' ? row.ce : row.pe;
     setOrderDraft({
@@ -2029,8 +2066,8 @@ export function GrowwTerminal({
     const container = chartContainerRef.current;
 
     const chart = createChart(container, {
-      width: container.clientWidth,
-      height: container.clientHeight,
+      width: Math.max(120, container.clientWidth),
+      height: Math.max(120, container.clientHeight),
       layout: {
         background: { type: ColorType.Solid, color: '#FFFFFF' },
         textColor: '#44475B',
@@ -2047,8 +2084,9 @@ export function GrowwTerminal({
         horzLine: { color: '#B4B9C5', labelBackgroundColor: '#1E2233' },
       },
       rightPriceScale: {
+        autoScale: true,
         borderColor: '#ECEDF0',
-        scaleMargins: { top: 0.1, bottom: 0.16 },
+        scaleMargins: { top: 0.1, bottom: 0.18 },
       },
       timeScale: {
         borderColor: '#ECEDF0',
@@ -2079,6 +2117,7 @@ export function GrowwTerminal({
     });
 
     const candleSeries = chart.addSeries(CandlestickSeries, {
+      priceScaleId: 'right',
       upColor: '#00B386',
       downColor: '#EB5B3C',
       borderVisible: false,
@@ -2093,9 +2132,14 @@ export function GrowwTerminal({
       lastValueVisible: false,
       priceLineVisible: false,
     });
-    chart.priceScale('volume').applyOptions({ scaleMargins: { top: 0.72, bottom: 0 } });
+    chart.priceScale('volume').applyOptions({
+      autoScale: true,
+      visible: false,
+      scaleMargins: { top: 0.78, bottom: 0 },
+    });
 
     const ema20Series = chart.addSeries(LineSeries, {
+      priceScaleId: 'right',
       color: '#F59E0B',
       lineWidth: 1,
       priceLineVisible: false,
@@ -2104,6 +2148,7 @@ export function GrowwTerminal({
     });
 
     const ema50Series = chart.addSeries(LineSeries, {
+      priceScaleId: 'right',
       color: '#5367F5',
       lineWidth: 1,
       priceLineVisible: false,
@@ -2112,6 +2157,7 @@ export function GrowwTerminal({
     });
 
     const vwapSeries = chart.addSeries(LineSeries, {
+      priceScaleId: 'right',
       color: '#7C3AED',
       lineWidth: 2,
       lineStyle: LineStyle.Solid,
@@ -2147,6 +2193,8 @@ export function GrowwTerminal({
             setVisibleRange({ from: f, to: t });
           }
         }
+        const rw = Math.round(chart.priceScale('right').width() || 62);
+        setChartAxisWidth((prev) => (Math.abs(prev - rw) >= 1 ? rw : prev));
       });
     };
     chart.timeScale().subscribeVisibleLogicalRangeChange(handleRange);
@@ -2174,6 +2222,16 @@ export function GrowwTerminal({
       ro.disconnect();
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRange);
       chart.remove();
+      chartRef.current = null;
+      candleSeriesRef.current = null;
+      volSeriesRef.current = null;
+      ema20SeriesRef.current = null;
+      ema50SeriesRef.current = null;
+      vwapSeriesRef.current = null;
+      markersPluginRef.current = null;
+      snipperPriceLineRef.current = null;
+      squarePriceLinesRef.current = [];
+      lastViewportKeyRef.current = '';
     };
   }, [chartMode]);
 
@@ -2190,152 +2248,241 @@ export function GrowwTerminal({
 
     const shift = (t: number) => (t + IST_OFFSET_SEC) as UTCTimestamp;
 
-    cs.setData(
-      activeCandles.map((c) => ({
-        time: shift(c.time),
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      }))
-    );
+    // Sanitize, deduplicate & sort ascending so lightweight-charts never throws on bad bars
+    const cleanBars: Array<{ candle: Candle; idx: number; time: UTCTimestamp }> = [];
+    const seenTime = new Set<number>();
+    const sortedSrc = activeCandles
+      .map((c, idx) => ({ candle: c, idx }))
+      .filter(({ candle: c }) =>
+        Number.isFinite(c.time) &&
+        Number.isFinite(c.open) &&
+        Number.isFinite(c.high) &&
+        Number.isFinite(c.low) &&
+        Number.isFinite(c.close) &&
+        c.high > 0 &&
+        c.low > 0
+      )
+      .sort((a, b) => a.candle.time - b.candle.time);
+    for (const item of sortedSrc) {
+      const ts = Number(shift(item.candle.time));
+      if (seenTime.has(ts)) continue;
+      seenTime.add(ts);
+      cleanBars.push({ candle: item.candle, idx: item.idx, time: ts as UTCTimestamp });
+    }
 
-    vs.setData(
-      !plainMode && overlays.volume
-        ? activeCandles.map((c, idx) => {
-            const start = Math.max(0, idx - 19);
-            let sum = 0;
-            let count = 0;
-            for (let k = start; k <= idx; k++) {
-              const v = activeCandles[k].volume;
-              if (v > 0) {
-                sum += v;
-                count += 1;
+    try {
+      cs.setData(
+        cleanBars.map(({ candle: c, time }) => {
+          const hi = Math.max(c.open, c.close, c.high, c.low);
+          const lo = Math.min(c.open, c.close, c.high, c.low);
+          return { time, open: c.open, high: hi, low: lo, close: c.close };
+        })
+      );
+    } catch (err) {
+      console.error('Candle series setData failed:', err);
+    }
+
+    try {
+      vs.setData(
+        !plainMode && overlays.volume
+          ? cleanBars.map(({ candle: c, idx, time }) => {
+              const start = Math.max(0, idx - 19);
+              let sum = 0;
+              let count = 0;
+              for (let k = start; k <= idx; k++) {
+                const v = activeCandles[k]?.volume ?? 0;
+                if (v > 0) {
+                  sum += v;
+                  count += 1;
+                }
               }
-            }
-            const avg = count > 0 ? sum / count : 0;
-            const isSpike = avg > 0 && c.volume >= avg * 1.6;
-            const isUp = c.close >= c.open;
-            const color = isSpike
-              ? isUp
-                ? '#047857'
-                : '#DC2626'
-              : isUp
-              ? 'rgba(0, 179, 134, 0.56)'
-              : 'rgba(235, 91, 60, 0.52)';
-            return {
-              time: shift(c.time),
-              value: c.volume,
-              color,
-            };
-          })
-        : []
-    );
+              const avg = count > 0 ? sum / count : 0;
+              const isSpike = avg > 0 && c.volume >= avg * 1.6;
+              const isUp = c.close >= c.open;
+              const color = isSpike
+                ? isUp
+                  ? '#047857'
+                  : '#DC2626'
+                : isUp
+                ? 'rgba(0, 179, 134, 0.56)'
+                : 'rgba(235, 91, 60, 0.52)';
+              return {
+                time,
+                value: Number.isFinite(c.volume) && c.volume >= 0 ? c.volume : 0,
+                color,
+              };
+            })
+          : []
+      );
+    } catch {
+      vs.setData([]);
+    }
 
-    e20.setData(
-      !plainMode && overlays.ema20
-        ? activeCandles
-            .map((c, idx) => (activeEma20[idx] !== null ? { time: shift(c.time), value: activeEma20[idx]! } : null))
-            .filter((x): x is { time: UTCTimestamp; value: number } => x !== null)
-        : []
-    );
+    try {
+      e20.setData(
+        !plainMode && overlays.ema20
+          ? cleanBars
+              .map(({ idx, time }) => {
+                const v = activeEma20[idx];
+                return v !== null && v !== undefined && Number.isFinite(v) ? { time, value: v } : null;
+              })
+              .filter((x): x is { time: UTCTimestamp; value: number } => x !== null)
+          : []
+      );
+    } catch {
+      e20.setData([]);
+    }
 
-    e50.setData(
-      !plainMode && overlays.ema50
-        ? activeCandles
-            .map((c, idx) => (activeEma50[idx] !== null ? { time: shift(c.time), value: activeEma50[idx]! } : null))
-            .filter((x): x is { time: UTCTimestamp; value: number } => x !== null)
-        : []
-    );
+    try {
+      e50.setData(
+        !plainMode && overlays.ema50
+          ? cleanBars
+              .map(({ idx, time }) => {
+                const v = activeEma50[idx];
+                return v !== null && v !== undefined && Number.isFinite(v) ? { time, value: v } : null;
+              })
+              .filter((x): x is { time: UTCTimestamp; value: number } => x !== null)
+          : []
+      );
+    } catch {
+      e50.setData([]);
+    }
 
-    vw.setData(
-      !plainMode && overlays.vwap ? activeCandles.map((c, idx) => ({ time: shift(c.time), value: activeVwap[idx] })) : []
-    );
+    try {
+      vw.setData(
+        !plainMode && overlays.vwap
+          ? cleanBars
+              .map(({ idx, time }) => {
+                const v = activeVwap[idx];
+                return v !== undefined && v !== null && Number.isFinite(v) ? { time, value: v } : null;
+              })
+              .filter((x): x is { time: UTCTimestamp; value: number } => x !== null)
+          : []
+      );
+    } catch {
+      vw.setData([]);
+    }
 
-    let markers: SeriesMarker<Time>[] = [];
+    // Deduplicate strictly to AT MOST 1 crisp marker per candle bar so labels never stack into blobs!
+    // Priority: Strategy Signal (3) > Liquidity Trap (2) > Candle Pattern (1)
+    const markerByTime = new Map<number, { priority: number; marker: SeriesMarker<Time> }>();
+    const putMarker = (t: number, priority: number, marker: SeriesMarker<Time>) => {
+      const existing = markerByTime.get(t);
+      if (!existing || priority > existing.priority) {
+        markerByTime.set(t, { priority, marker });
+      }
+    };
+
     if (!plainMode) {
       if (selectedInstrument.mode === 'option' && showPatternsOnChart) {
-        markers = optionPatterns.slice(-24).map((p) => ({
-          time: shift(p.time),
-          position: p.bias === 'bullish' ? 'belowBar' : 'aboveBar',
-          color: p.bias === 'bullish' ? '#00B386' : p.bias === 'bearish' ? '#EB5B3C' : '#D97706',
-          shape: p.bias === 'bullish' ? 'arrowUp' : p.bias === 'bearish' ? 'arrowDown' : 'circle',
-          text: p.shortTag,
-          size: 1,
-        }));
-        if (showTraps) {
-          const optTrapMarkers: SeriesMarker<Time>[] = optionTraps.slice(-10).map((tr) => ({
-            time: shift(tr.time),
-            position: tr.type === 'bear_trap' ? 'belowBar' : 'aboveBar',
-            color: tr.type === 'bear_trap' ? '#0D9488' : '#D97706',
-            shape: 'circle',
-            text: tr.shortTag,
+        for (const p of optionPatterns.slice(-14)) {
+          putMarker(Number(shift(p.time)), 1, {
+            time: shift(p.time),
+            position: p.bias === 'bullish' ? 'belowBar' : 'aboveBar',
+            color: p.bias === 'bullish' ? '#00B386' : p.bias === 'bearish' ? '#EB5B3C' : '#D97706',
+            shape: p.bias === 'bullish' ? 'arrowUp' : p.bias === 'bearish' ? 'arrowDown' : 'circle',
+            text: p.shortTag,
             size: 1,
-          }));
-          markers = [...markers, ...optTrapMarkers];
+          });
+        }
+        if (showTraps) {
+          for (const tr of optionTraps.slice(-8)) {
+            putMarker(Number(shift(tr.time)), 2, {
+              time: shift(tr.time),
+              position: tr.type === 'bear_trap' ? 'belowBar' : 'aboveBar',
+              color: tr.type === 'bear_trap' ? '#0D9488' : '#D97706',
+              shape: 'circle',
+              text: tr.type === 'bear_trap' ? 'B-T' : 'S-T',
+              size: 1,
+            });
+          }
         }
       } else if (selectedInstrument.mode === 'spot') {
         if (showPatternsOnChart) {
-          markers = spotPatterns
-            .filter((p) => p.bias !== 'neutral')
-            .slice(-18)
-            .map((p) => ({
+          for (const p of spotPatterns.filter((x) => x.bias !== 'neutral').slice(-10)) {
+            putMarker(Number(shift(p.time)), 1, {
               time: shift(p.time),
               position: p.bias === 'bullish' ? 'belowBar' : 'aboveBar',
               color: p.bias === 'bullish' ? '#00B386' : '#EB5B3C',
               shape: p.bias === 'bullish' ? 'arrowUp' : 'arrowDown',
-              text: `${p.shortTag} ${p.bias === 'bullish' ? 'CE' : 'PE'}`,
+              text: p.shortTag,
               size: 1,
-            }));
+            });
+          }
         }
         if (showTraps) {
-          const trapMarkers: SeriesMarker<Time>[] = spotTraps.slice(-14).map((tr) => ({
-            time: shift(tr.time),
-            position: tr.type === 'bear_trap' ? 'belowBar' : 'aboveBar',
-            color: tr.type === 'bear_trap' ? '#0D9488' : '#D97706',
-            shape: 'circle',
-            text: tr.shortTag,
-            size: 1,
-          }));
-          markers = [...markers, ...trapMarkers];
+          for (const tr of spotTraps.slice(-8)) {
+            putMarker(Number(shift(tr.time)), 2, {
+              time: shift(tr.time),
+              position: tr.type === 'bear_trap' ? 'belowBar' : 'aboveBar',
+              color: tr.type === 'bear_trap' ? '#0D9488' : '#D97706',
+              shape: 'circle',
+              text: tr.type === 'bear_trap' ? 'BT' : 'ST',
+              size: 1,
+            });
+          }
         }
         if (overlays.signals) {
           const enabled = new Set(enabledStrategies);
-          const stratMarkers: SeriesMarker<Time>[] = signals
-            .filter((s) => enabled.has(s.strategyId))
-            .slice(-20)
-            .map((s) => ({
+          for (const s of signals.filter((x) => enabled.has(x.strategyId)).slice(-12)) {
+            putMarker(Number(shift(s.time)), 3, {
               time: shift(s.time),
               position: s.direction === 'long' ? 'belowBar' : 'aboveBar',
-              color: s.strategyId === 'vwap_orb' ? '#5367F5' : s.direction === 'long' ? '#008B68' : '#C94126',
-              shape: 'circle',
-              text: s.strategyId === 'vwap_orb' ? 'OR' : s.strategyId === 'order_blocks' ? 'OB' : 'SN',
+              color: s.strategyId === 'vwap_orb' ? '#4F46E5' : s.direction === 'long' ? '#008B68' : '#C94126',
+              shape: s.direction === 'long' ? 'arrowUp' : 'arrowDown',
+              text: s.strategyId === 'vwap_orb' ? 'ORB' : s.strategyId === 'order_blocks' ? 'OB' : 'SN',
               size: 1,
-            }));
-          markers = [...markers, ...stratMarkers];
+            });
+          }
         }
       }
     }
-    markers.sort((a, b) => Number(a.time) - Number(b.time));
-    markersPluginRef.current?.setMarkers(markers);
+
+    try {
+      const markers: SeriesMarker<Time>[] = Array.from(markerByTime.values())
+        .map((entry) => entry.marker)
+        .filter((m) => seenTime.has(Number(m.time)))
+        .sort((a, b) => Number(a.time) - Number(b.time));
+      markersPluginRef.current?.setMarkers(markers);
+    } catch {
+      markersPluginRef.current?.setMarkers([]);
+    }
 
     // Only fit the visible window when the instrument, timeframe, or range actually changes.
-    // Background polls, overlay toggles, and strategy toggles MUST preserve the user's zoom & pan!
+    // Force setAutoScale(true) both immediately AND on next frame so switching Option (₹200) -> Spot (₹25,000)
+    // can NEVER leave candles stranded off-screen!
     const viewportKey = `${symbol}:${timeframe}:${range}:${selectedInstrument.mode}:${selectedInstrument.strike}:${selectedInstrument.type}`;
     if (
-      activeCandles.length > 0 &&
+      cleanBars.length > 0 &&
       !focusedSignal &&
       !focusedTrade &&
       lastViewportKeyRef.current !== viewportKey
     ) {
       lastViewportKeyRef.current = viewportKey;
-      chart.timeScale().setVisibleLogicalRange({
-        from: Math.max(0, activeCandles.length - 115),
-        to: activeCandles.length + 8,
-      });
+      const unlockAndFit = () => {
+        if (chartRef.current !== chart) return;
+        chart.priceScale('right').setAutoScale(true);
+        cs.priceScale().setAutoScale(true);
+        chart.priceScale('right').applyOptions({
+          autoScale: true,
+          scaleMargins: { top: 0.1, bottom: 0.18 },
+        });
+        chart.priceScale('volume').applyOptions({
+          autoScale: true,
+          visible: false,
+          scaleMargins: { top: 0.78, bottom: 0 },
+        });
+        chart.timeScale().setVisibleLogicalRange({
+          from: Math.max(0, cleanBars.length - 105),
+          to: cleanBars.length + 8,
+        });
+        drawOverlays();
+      };
+      unlockAndFit();
+      requestAnimationFrame(unlockAndFit);
+    } else {
+      requestAnimationFrame(drawOverlays);
     }
-
-    requestAnimationFrame(drawOverlays);
   }, [
     activeCandles,
     activeEma20,
@@ -2372,16 +2519,16 @@ export function GrowwTerminal({
     }
     for (const line of squarePriceLinesRef.current) series.removePriceLine(line);
     squarePriceLinesRef.current = [];
-    if (!plainMode && showSnipperOptionMark) {
+    if (!plainMode && showSnipperOptionMark && trackedSnipper && Number.isFinite(trackedSnipper.sniper) && trackedSnipper.sniper > 0) {
       snipperPriceLineRef.current = series.createPriceLine({
-        price: trackedSnipper?.sniper ?? 0,
+        price: trackedSnipper.sniper,
         color: '#4F46E5',
         lineWidth: 2,
         lineStyle: LineStyle.Solid,
         axisLabelVisible: true,
         title: `${snipperDateTag} SNIPPER`,
       });
-      if (squareLevels && selectedInstrument.type === trackedSnipper?.potential) {
+      if (squareLevels && selectedInstrument.type === trackedSnipper.potential) {
         squarePriceLinesRef.current = [
           series.createPriceLine({ price: squareLevels.target1, color: '#059669', lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: true, title: 'Target 1' }),
           series.createPriceLine({ price: squareLevels.target2, color: '#047857', lineWidth: 2, lineStyle: LineStyle.Solid, axisLabelVisible: true, title: 'Target 2' }),
@@ -2415,12 +2562,28 @@ export function GrowwTerminal({
     const endIdx = focusedTrade
       ? focusedTrade.exitIndex
       : Math.min(spotCandles.length - 1, focusedSignal!.barIndex + 18);
+    chartRef.current.priceScale('right').setAutoScale(true);
+    candleSeriesRef.current?.priceScale().setAutoScale(true);
+    chartRef.current.priceScale('right').applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.1, bottom: 0.18 },
+    });
+    chartRef.current.priceScale('volume').applyOptions({
+      autoScale: true,
+      visible: false,
+      scaleMargins: { top: 0.78, bottom: 0 },
+    });
+    if (selectedInstrument.mode === 'spot') {
+      lastViewportKeyRef.current = `${symbol}:${timeframe}:${range}:spot:${chain.atmStrike}:CE`;
+    } else {
+      lastViewportKeyRef.current = '';
+    }
     chartRef.current.timeScale().setVisibleLogicalRange({
       from: Math.max(0, startIdx - 18),
       to: Math.min(spotCandles.length + 6, endIdx + 18),
     });
     requestAnimationFrame(drawOverlays);
-  }, [focusedSignal, focusedTrade, chartMode, spotCandles.length, chain.atmStrike]);
+  }, [focusedSignal, focusedTrade, chartMode, spotCandles.length, chain.atmStrike, symbol, timeframe, range, selectedInstrument.mode]);
 
   // TradingView Live Embed
   useEffect(() => {
@@ -2648,6 +2811,7 @@ export function GrowwTerminal({
       startX: e.clientX,
       startY: e.clientY,
       original: JSON.parse(JSON.stringify(hit.drawing)) as ManualDrawing,
+      snapshot: JSON.parse(JSON.stringify(drawingsRef.current)) as ManualDrawing[],
       moved: false,
     };
     setIsDraggingDrawing(true);
@@ -2698,7 +2862,7 @@ export function GrowwTerminal({
                 : undefined,
             };
 
-      saveDrawingsToStorage(drawings.map((d) => (d.id === ds.id ? updated : d)));
+      saveDrawingsToStorage(drawingsRef.current.map((d) => (d.id === ds.id ? updated : d)));
     };
 
     const onUp = () => {
@@ -2707,7 +2871,7 @@ export function GrowwTerminal({
       setIsDraggingDrawing(false);
       chartRef.current?.applyOptions({ handleScroll: { pressedMouseMove: true } });
       if (ds && ds.moved) {
-        undoStackRef.current = [...undoStackRef.current.slice(-49), drawings.map((d) => (d.id === ds.id ? ds.original : d))];
+        undoStackRef.current = [...undoStackRef.current.slice(-49), ds.snapshot];
         redoStackRef.current = [];
         setHistoryTick((t) => t + 1);
       }
@@ -2719,7 +2883,7 @@ export function GrowwTerminal({
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
-  }, [isDraggingDrawing, activeCandles, drawings]);
+  }, [isDraggingDrawing, activeCandles]);
 
   const activeBar = hoveredCandle ?? activeCandles[activeCandles.length - 1] ?? null;
   const barDiff = activeBar ? activeBar.close - activeBar.open : 0;
@@ -2760,6 +2924,22 @@ export function GrowwTerminal({
   const focusBarIndex = (barIndex: number) => {
     if (!chartRef.current || spotCandles.length === 0) return;
     setSelectedInstrument({ mode: 'spot', strike: chain.atmStrike, type: 'CE' });
+    chartRef.current.priceScale('right').setAutoScale(true);
+    candleSeriesRef.current?.priceScale().setAutoScale(true);
+    chartRef.current.priceScale('right').applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.1, bottom: 0.18 },
+    });
+    chartRef.current.priceScale('volume').applyOptions({
+      autoScale: true,
+      visible: false,
+      scaleMargins: { top: 0.78, bottom: 0 },
+    });
+    if (selectedInstrument.mode === 'spot') {
+      lastViewportKeyRef.current = `${symbol}:${timeframe}:${range}:spot:${chain.atmStrike}:CE`;
+    } else {
+      lastViewportKeyRef.current = '';
+    }
     chartRef.current.timeScale().setVisibleLogicalRange({
       from: Math.max(0, barIndex - 26),
       to: Math.min(spotCandles.length + 6, barIndex + 18),
@@ -2767,7 +2947,7 @@ export function GrowwTerminal({
     requestAnimationFrame(drawOverlays);
   };
 
-  const atmInsertIndex = chain.rows.findIndex((r) => r.strike > spotPrice);
+  const atmInsertIndex = chainInsights.visibleRows.findIndex((r) => r.strike > spotPrice);
   const panelWidthClass =
     layoutMode === 'split'
       ? rightPanel === 'chain' && showGreeks
@@ -3008,29 +3188,6 @@ export function GrowwTerminal({
                   </div>
                 )}
               </div>
-              {historySource && (
-                <span
-                  title={`Chart candle source: ${historySource.replaceAll('_', ' ')}`}
-                  className={`rounded px-1.5 py-0.5 text-[9px] font-semibold whitespace-nowrap ${
-                    historySource === 'upstox_live' || historySource === 'yahoo_live'
-                      ? 'bg-[#E9F8F2] text-[#008C6A]'
-                      : 'bg-[#FFF5E8] text-[#9A5B00]'
-                  }`}
-                >
-                  {historySource === 'upstox_live'
-                    ? 'Upstox candles'
-                    : historySource === 'yahoo_live'
-                    ? 'Yahoo candles'
-                    : historySource === 'calibrated_archive'
-                    ? 'Archive candles'
-                    : 'CSV candles'}
-                </span>
-              )}
-              {showSnipperOptionMark && (
-                <span className="px-2 py-0.5 text-[10px] font-semibold text-[#008C6A] bg-[#E9F8F2] rounded whitespace-nowrap shrink-0">
-                  {snipperDateTag} SNIPPER {trackedSnipper?.sniper.toFixed(3)}
-                </span>
-              )}
               {selectedInstrument.mode === 'option' && (
                 <button
                   type="button"
@@ -3282,7 +3439,7 @@ export function GrowwTerminal({
                   type="button"
                   onClick={() => onNavigateTab('news')}
                   title="Open Market News & Sentiment Confirmation"
-                  className={`hidden xl:inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border cursor-pointer whitespace-nowrap ${
+                  className={`hidden 2xl:inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border cursor-pointer whitespace-nowrap shrink-0 ${
                     !newsBadge
                       ? 'bg-[#F8F9FB] text-[#475467] border-[#E4E7EC]'
                       : newsBadge.score >= 20
@@ -3297,22 +3454,22 @@ export function GrowwTerminal({
                     {!newsBadge
                       ? 'News'
                       : newsBadge.score >= 20
-                      ? 'News Bull'
+                      ? 'Bull'
                       : newsBadge.score <= -20
-                      ? 'News Bear'
-                      : 'News Neutral'}
+                      ? 'Bear'
+                      : 'News'}
                   </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowRsi((v) => !v)}
                   title="Toggle RSI (14) Momentum Pane"
-                  className={`hidden 2xl:flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap ${
+                  className={`flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap shrink-0 ${
                     showRsi ? 'bg-[#EEF2FF] text-[#4338CA]' : 'text-[#667085] hover:bg-[#F3F4F6]'
                   }`}
                 >
                   <Activity className="w-3 h-3" />
-                  RSI
+                  <span className="hidden xl:inline">RSI</span>
                 </button>
               </div>
             </div>
@@ -3509,15 +3666,76 @@ export function GrowwTerminal({
                 type="button"
                 onClick={() => {
                   lastViewportKeyRef.current = `${symbol}:${timeframe}:${range}:${selectedInstrument.mode}:${selectedInstrument.strike}:${selectedInstrument.type}`;
+                  chartRef.current?.priceScale('right').setAutoScale(true);
+                  candleSeriesRef.current?.priceScale().setAutoScale(true);
+                  chartRef.current?.priceScale('right').applyOptions({
+                    autoScale: true,
+                    scaleMargins: { top: 0.1, bottom: 0.18 },
+                  });
+                  chartRef.current?.priceScale('volume').applyOptions({
+                    autoScale: true,
+                    visible: false,
+                    scaleMargins: { top: 0.78, bottom: 0 },
+                  });
                   chartRef.current?.timeScale().fitContent();
                   requestAnimationFrame(drawOverlays);
                 }}
-                title="Fit / reset chart zoom"
+                title="Auto-scale price & reset zoom (0 / Home)"
                 aria-label="Fit chart"
-                className="px-1.5 py-1 text-[10px] font-medium text-[#44475B] hover:text-[#1E2233] rounded hover:bg-[#F3F4F6] cursor-pointer"
+                className="px-1.5 py-1 text-[10px] font-semibold text-[#44475B] hover:text-[#008B68] rounded hover:bg-[#F3F4F6] cursor-pointer"
               >
                 Fit
               </button>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShortcutsOpen((v) => !v)}
+                  title="Keyboard shortcuts (?)"
+                  aria-label="Keyboard shortcuts"
+                  className={`p-1.5 rounded cursor-pointer ${
+                    shortcutsOpen
+                      ? 'bg-[#EEF2FF] text-[#4338CA]'
+                      : 'text-[#7C7E8C] hover:text-[#1E2233] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  <Keyboard className="w-3.5 h-3.5" />
+                </button>
+                {shortcutsOpen && (
+                  <div className="absolute right-0 top-8 w-64 bg-white border border-[#ECEDF0] rounded-xl shadow-xl z-[95] p-3 text-[11px] space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-[#1E2233]">Terminal Shortcuts</span>
+                      <button
+                        type="button"
+                        onClick={() => setShortcutsOpen(false)}
+                        className="text-[#7C7E8C] hover:text-[#1E2233] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[#475467]">
+                      {[
+                        ['1 / 2 / 3 / 4', '5m / 15m / 1h / 1d'],
+                        ['F', 'Full Screen'],
+                        ['P', 'Plain Chart'],
+                        ['S', 'Session VP (SVP)'],
+                        ['R', 'RSI (14) Pane'],
+                        ['T', 'Liquidity Traps'],
+                        ['O', 'ORB Range'],
+                        ['V', 'FVG Zones'],
+                        ['0 / Home', 'Auto-Scale & Fit'],
+                        ['Ctrl+Z / Y', 'Undo / Redo'],
+                        ['Delete', 'Remove Drawing'],
+                        ['Esc', 'Cancel / Exit'],
+                      ].map(([key, label]) => (
+                        <div key={key} className="contents">
+                          <span className="font-mono font-semibold text-[#1E2233]">{key}</span>
+                          <span className="text-right text-[#667085]">{label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => {
@@ -3683,6 +3901,25 @@ export function GrowwTerminal({
                         className="absolute inset-0 w-full h-full pointer-events-none z-10"
                       />
 
+                      {activeCandles.length === 0 && (
+                        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-white/92 text-xs text-[#667085]">
+                          <span>
+                            {loading
+                              ? `Loading ${activeTitle} candles…`
+                              : `No ${timeframe} candles available for ${activeTitle}.`}
+                          </span>
+                          {!loading && (
+                            <button
+                              type="button"
+                              onClick={onRefresh}
+                              className="px-3 py-1 rounded-md border border-[#D0D5DD] bg-white text-[#1E2233] font-semibold hover:border-[#00B386] hover:text-[#008B68] cursor-pointer"
+                            >
+                              Retry Refresh
+                            </button>
+                          )}
+                        </div>
+                      )}
+
                       {/* Transparent click/move layer while drawing tool or FRVP Anchor is active */}
                       {(activeTool !== 'cursor' || frvpPicking) && (
                         <div
@@ -3745,11 +3982,11 @@ export function GrowwTerminal({
                         </div>
                       )}
 
-                      {/* Floating Selected Drawing Inspector (Color · Add/Edit Text · Delete) */}
+                      {/* Floating Selected Drawing Inspector (bottom-left so it never covers OHLC or pattern chips) */}
                       {selectedDrawing && (
                         <div
                           onClick={(e) => e.stopPropagation()}
-                          className="absolute top-12 left-3 z-30 flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-xl bg-white/95 backdrop-blur border border-[#D0D5DD] shadow-lg"
+                          className="absolute bottom-3 left-3 z-30 flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-xl bg-white/95 backdrop-blur border border-[#D0D5DD] shadow-lg"
                         >
                           <span className="text-[10px] font-bold uppercase tracking-wide text-[#475467]">
                             {selectedDrawing.tool}
@@ -3771,14 +4008,24 @@ export function GrowwTerminal({
                           <input
                             type="text"
                             value={selectedDrawing.text ?? ''}
-                            onChange={(e) => updateSelectedDrawing({ text: e.target.value })}
+                            onFocus={() => {
+                              textEditUndoArmedRef.current = selectedDrawing.id;
+                            }}
+                            onBlur={() => {
+                              textEditUndoArmedRef.current = null;
+                            }}
+                            onChange={(e) => {
+                              const recordOnce = textEditUndoArmedRef.current === selectedDrawing.id;
+                              if (recordOnce) textEditUndoArmedRef.current = null;
+                              updateSelectedDrawing({ text: e.target.value }, recordOnce);
+                            }}
                             placeholder="Add text label..."
                             className="px-2 py-0.5 text-[11px] border border-[#D0D5DD] rounded-md bg-white focus:outline-none focus:border-[#00B386] w-36"
                           />
                           <button
                             type="button"
                             onClick={deleteSelectedDrawing}
-                            title="Delete selected drawing"
+                            title="Delete selected drawing (Delete)"
                             className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-[#C94126] bg-[#FEF2F0] hover:bg-[#FEE2E2] rounded-md cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -3899,6 +4146,7 @@ export function GrowwTerminal({
                     visibleFrom={visibleRange.from}
                     visibleTo={visibleRange.to}
                     height={chartCount > 1 ? 82 : 108}
+                    rightAxisWidth={chartAxisWidth}
                     onClose={() => setShowRsi(false)}
                   />
                 )}
@@ -4035,24 +4283,25 @@ export function GrowwTerminal({
         {/* RIGHT: Unified Dockable Panel with Top Horizontal Tabs — hidden in Fullscreen Hide-All mode */}
         {!fullscreen && rightPanel !== null && (
           <aside className={`${panelWidthClass} shrink-0 bg-white border-l border-[#ECEDF0] flex flex-col transition-all duration-150`}>
-            {/* Unified Horizontal Tab Bar (Crisp High-Contrast Active Highlight) */}
-            <div className="border-b border-[#ECEDF0] bg-[#F2F4F7] px-1.5 py-1.5 flex items-center justify-between gap-1">
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
+            {/* Unified Horizontal Tab Bar — clean 6-column equal grid so zero tabs ever clip */}
+            <div className="border-b border-[#ECEDF0] bg-[#F2F4F7] px-1.5 py-1.5 flex items-center gap-1">
+              <div className="grid grid-cols-6 gap-1 flex-1 min-w-0">
                 {([
-                  { id: 'chain' as const, label: symbolMeta.hasOptions ? 'Chain' : 'Info', count: 0 },
-                  { id: 'signals' as const, label: 'Signals', count: actionableSignals.length },
-                  { id: 'positions' as const, label: 'Pos', count: positions.length },
-                  { id: 'orders' as const, label: 'Orders', count: orders.length },
-                  { id: 'levels' as const, label: '5D H/L', count: 0 },
-                  { id: 'strategies' as const, label: 'Trend', count: 0 },
+                  { id: 'chain' as const, label: symbolMeta.hasOptions ? 'Chain' : 'Info', count: 0, tip: 'Option Chain' },
+                  { id: 'signals' as const, label: 'Sig', count: actionableSignals.length, tip: 'Signals' },
+                  { id: 'positions' as const, label: 'Pos', count: positions.length, tip: 'Positions' },
+                  { id: 'orders' as const, label: 'Ord', count: orders.length, tip: 'Orders' },
+                  { id: 'levels' as const, label: '5D', count: 0, tip: '5-Day H/L' },
+                  { id: 'strategies' as const, label: 'Trend', count: 0, tip: 'Trend Strategies' },
                 ]).map((tab) => {
                   const active = rightPanel === tab.id;
                   return (
                     <button
                       key={tab.id}
                       type="button"
+                      title={tab.tip}
                       onClick={() => setRightPanel(tab.id)}
-                      className={`px-2.5 py-1.5 text-[11px] font-bold rounded-md whitespace-nowrap cursor-pointer transition-all flex items-center gap-1 ${
+                      className={`relative py-1.5 px-1 text-[10.5px] font-bold rounded-md whitespace-nowrap cursor-pointer transition-all flex items-center justify-center gap-0.5 ${
                         active
                           ? 'bg-[#008B68] text-white shadow-xs'
                           : 'bg-white text-[#344054] border border-[#E4E7EC] hover:border-[#00B386] hover:text-[#008B68]'
@@ -4061,7 +4310,7 @@ export function GrowwTerminal({
                       <span>{tab.label}</span>
                       {tab.count > 0 && (
                         <span
-                          className={`px-1.5 py-px rounded text-[9px] font-mono tabular-nums font-bold ${
+                          className={`px-1 rounded text-[8.5px] font-mono tabular-nums font-bold ${
                             active ? 'bg-white/25 text-white' : 'bg-[#EEF2FF] text-[#4338CA]'
                           }`}
                         >
@@ -4072,7 +4321,7 @@ export function GrowwTerminal({
                   );
                 })}
               </div>
-              <div className="flex items-center gap-0.5 pb-1 shrink-0">
+              <div className="flex items-center gap-0.5 shrink-0">
                 {rightPanel === 'chain' && symbolMeta.hasOptions && (
                   <button
                     type="button"
@@ -4183,47 +4432,61 @@ export function GrowwTerminal({
                       <option key={id} value={id}>{SYMBOL_CATALOG[id].shortName}</option>
                     ))}
                   </select>
-                  <div className="flex items-center gap-2 text-xs">
-                    {isLiveOptionChain && chainTickAt > 0 && (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#EBFCF7] text-[#008B68] text-[9px] font-mono font-bold">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#00B386] animate-pulse" />
-                        TICK 1.5s
-                      </span>
+                  <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-[#667085]">
+                    {isLiveOptionChain && (
+                      <span className="text-[10px] font-semibold text-[#008B68]">Live</span>
                     )}
-                    <span className="font-semibold text-[#44475B]">{chain.expiryLabel}</span>
-                    <span className="text-[10px] text-[#7C7E8C]">{chain.daysToExpiry} DTE</span>
+                    <span className="font-sans font-semibold text-[#344054]">{chain.expiryLabel}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-[10px]">{chain.daysToExpiry}d</span>
                   </div>
                 </div>
 
-                {/* Instant 1-Click Trade Mode + Lots */}
+                {/* Clean View Controls: OI vs Greeks + Strike Scope (±6 ATM / All) */}
                 <div className="px-3 py-1.5 border-b border-[#ECEDF0] bg-[#F8F9FB] flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setInstantTrade((v) => !v)}
-                    className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
-                      instantTrade
-                        ? 'bg-[#EB5B3C] text-white'
-                        : 'bg-white text-[#44475B] border border-[#D0D5DD] hover:bg-[#F3F4F6]'
-                    }`}
-                  >
-                    <Zap className="w-3 h-3" />
-                    {instantTrade ? 'Instant LIVE ON' : 'Instant Trade OFF'}
-                  </button>
-                  <div className="flex items-center gap-1 text-[10px] text-[#44475B]">
-                    <span>Lots</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={50}
-                      value={instantLots}
-                      onChange={(e) => setInstantLots(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
-                      className="w-11 px-1.5 py-0.5 rounded border border-[#D0D5DD] bg-white text-center font-mono text-[10px] font-semibold text-[#1E2233]"
-                    />
-                    <span className="text-[#7C7E8C] font-mono">({instantLots * activeLotSize})</span>
+                  <div className="inline-flex items-center p-0.5 bg-[#E5E7EB]/70 rounded-md text-[10px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setShowGreeks(false)}
+                      className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                        !showGreeks ? 'bg-white text-[#1E2233] shadow-2xs' : 'text-[#667085] hover:text-[#1E2233]'
+                      }`}
+                    >
+                      OI View
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowGreeks(true)}
+                      className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                        showGreeks ? 'bg-white text-[#1E2233] shadow-2xs' : 'text-[#667085] hover:text-[#1E2233]'
+                      }`}
+                    >
+                      Greeks
+                    </button>
+                  </div>
+                  <div className="inline-flex items-center p-0.5 bg-[#E5E7EB]/70 rounded-md text-[10px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setChainStrikeScope('atm6')}
+                      className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                        chainStrikeScope === 'atm6' ? 'bg-white text-[#008B68] shadow-2xs' : 'text-[#667085] hover:text-[#1E2233]'
+                      }`}
+                    >
+                      ±6 ATM
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChainStrikeScope('all')}
+                      className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                        chainStrikeScope === 'all' ? 'bg-white text-[#008B68] shadow-2xs' : 'text-[#667085] hover:text-[#1E2233]'
+                      }`}
+                    >
+                      All
+                    </button>
                   </div>
                 </div>
 
-                {/* Call OI % vs Put OI % Directional Bias Banner */}
+                {/* Call OI % vs Put OI % Bias + Straddle Expected Move + Key OI Walls */}
                 {(() => {
                   const totalOiSum = Math.max(1, chain.totalCallOi + chain.totalPutOi);
                   const callOiPct = Math.round((chain.totalCallOi / totalOiSum) * 100);
@@ -4231,42 +4494,63 @@ export function GrowwTerminal({
                   const diff = putOiPct - callOiPct;
                   const biasLabel =
                     diff >= 4
-                      ? 'Put OI high → Bullish (CE) tilt'
+                      ? 'Put OI dominant · Bullish bias'
                       : diff <= -4
-                      ? 'Call OI high → Bearish (PE) tilt'
-                      : 'Balanced OI → Wait for breakout';
+                      ? 'Call OI dominant · Bearish bias'
+                      : 'Balanced OI · Watch breakout';
                   return (
                     <div className="px-3 py-2 border-b border-[#ECEDF0] bg-white space-y-1.5">
                       <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
                         <span className="font-bold text-[#C94126]">
-                          CE OI {callOiPct}% ({formatOiCompact(chain.totalCallOi)})
+                          CE {callOiPct}% · {formatOiCompact(chain.totalCallOi)}
                         </span>
                         <span className="font-sans font-semibold text-[#344054]">PCR {chain.pcr.toFixed(2)}</span>
                         <span className="font-bold text-[#008B68]">
-                          PE OI {putOiPct}% ({formatOiCompact(chain.totalPutOi)})
+                          PE {putOiPct}% · {formatOiCompact(chain.totalPutOi)}
                         </span>
                       </div>
-                      <div className="h-2 w-full rounded-full overflow-hidden flex bg-[#F3F4F6]">
+                      <div className="h-1.5 w-full rounded-full overflow-hidden flex bg-[#F3F4F6]">
                         <div className="bg-[#EB5B3C] h-full transition-all" style={{ width: `${callOiPct}%` }} />
                         <div className="bg-[#00B386] h-full transition-all" style={{ width: `${putOiPct}%` }} />
                       </div>
-                      <div className={`text-[10px] font-semibold ${diff >= 4 ? 'text-[#047857]' : diff <= -4 ? 'text-[#B91C1C]' : 'text-[#667085]'}`}>
-                        {biasLabel}
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <span className={`font-semibold ${diff >= 4 ? 'text-[#047857]' : diff <= -4 ? 'text-[#B91C1C]' : 'text-[#667085]'}`}>
+                          {biasLabel}
+                        </span>
+                        {chainInsights.straddle > 0 && (
+                          <span className="font-mono tabular-nums text-[#475467]" title={`ATM Straddle range: ${Math.round(chainInsights.expectedLow)} – ${Math.round(chainInsights.expectedHigh)}`}>
+                            EM ±{chainInsights.straddle.toFixed(0)} ({chainInsights.expectedPct.toFixed(1)}%)
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-[#667085] pt-0.5 border-t border-[#F2F4F7]">
+                        <span>Put Wall <strong className="text-[#047857]">{supportStrike}</strong></span>
+                        <span>MP <strong className="text-[#B45309]">{chain.maxPain}</strong></span>
+                        <span>Call Wall <strong className="text-[#B91C1C]">{resistanceStrike}</strong></span>
                       </div>
                     </div>
                   );
                 })()}
 
-                {instantNotice && (
-                  <div
-                    role="status"
-                    className={`px-3 py-1.5 text-[10px] font-medium border-b ${
-                      instantNotice.ok
-                        ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
-                        : 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]'
-                    }`}
-                  >
-                    {instantNotice.text}
+                {/* Active Option Contract Summary Bar (when viewing an Option chart) */}
+                {selectedInstrument.mode === 'option' && (
+                  <div className="px-3 py-1.5 border-b border-[#A7F3D0] bg-[#EBFCF7] flex items-center justify-between gap-2 text-[10px]">
+                    <div className="min-w-0 font-mono tabular-nums text-[#065F46]">
+                      <span className="font-sans font-bold">{selectedRow.strike} {selectedInstrument.type}</span>
+                      <span className="mx-1">·</span>
+                      <span>₹{selectedLeg.ltp.toFixed(1)}</span>
+                      <span className="mx-1">·</span>
+                      <span>Δ {selectedLeg.delta.toFixed(2)}</span>
+                      <span className="mx-1">·</span>
+                      <span>IV {selectedLeg.iv.toFixed(1)}%</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedInstrument({ mode: 'spot', strike: chain.atmStrike, type: 'CE' })}
+                      className="shrink-0 font-sans font-semibold text-[#008B68] hover:underline cursor-pointer"
+                    >
+                      Spot
+                    </button>
                   </div>
                 )}
 
@@ -4274,7 +4558,7 @@ export function GrowwTerminal({
                   <div className="flex items-center justify-between gap-2 border-b border-[#DCE2FF] bg-[#F3F5FF] px-3.5 py-1.5 text-[10px]">
                     <span className="font-semibold text-[#4353C8]">Recent fundflow · {snipperDateTag}</span>
                     <span className="font-mono tabular-nums text-[#344054]">{formatPrice(snipperRecord.fundFlow)}</span>
-                    <span className="rounded bg-white px-1.5 py-0.5 font-semibold text-[#4353C8]">Nearest {formatPrice(recentFundflowStrike)}</span>
+                    <span className="font-semibold text-[#4353C8]">Nearest {formatPrice(recentFundflowStrike)}</span>
                   </div>
                 )}
 
@@ -4297,9 +4581,9 @@ export function GrowwTerminal({
                   </div>
                 )}
 
-                {/* Strikes */}
+                {/* Strikes (clean analytical rows — click any LTP to open its chart) */}
                 <div className="flex-1 overflow-y-auto divide-y divide-[#F2F4F7]">
-                  {chain.rows.map((row, idx) => {
+                  {chainInsights.visibleRows.map((row, idx) => {
                     const ceActive =
                       selectedInstrument.mode === 'option' &&
                       selectedInstrument.strike === row.strike &&
@@ -4316,6 +4600,8 @@ export function GrowwTerminal({
                     const isResist = showMsr && row.strike === resistanceStrike;
                     const isMaxPain = showMsr && row.strike === chain.maxPain;
                     const isRecentFundflow = row.strike === recentFundflowStrike;
+                    const ceOiShare = Math.round((row.ce.oi / Math.max(1, row.ce.oi + row.pe.oi)) * 100);
+                    const peOiShare = 100 - ceOiShare;
 
                     return (
                       <div key={row.strike}>
@@ -4334,47 +4620,36 @@ export function GrowwTerminal({
 
                         {showGreeks ? (
                           <div
-                            className={`group grid grid-cols-7 items-center px-2 py-2 font-mono tabular-nums text-[10px] ${
-                              ceActive || peActive ? 'bg-[#EBFCF7]' : isRecentFundflow ? 'bg-[#EEF1FF] ring-1 ring-inset ring-[#AAB7FF]' : row.isAtm ? 'bg-[#F8F9FB]' : 'hover:bg-[#F8F9FB]'
+                            className={`grid grid-cols-7 items-center px-2 py-2 font-mono tabular-nums text-[10px] transition-colors ${
+                              ceActive || peActive
+                                ? 'bg-[#EBFCF7]'
+                                : isRecentFundflow
+                                ? 'bg-[#EEF1FF] ring-1 ring-inset ring-[#AAB7FF]'
+                                : row.isAtm
+                                ? 'bg-[#F8F9FB]'
+                                : 'hover:bg-[#F8F9FB]'
                             }`}
                           >
                             <span className="text-center text-[#7C7E8C]">{row.ce.iv.toFixed(1)}</span>
                             <span className="text-center text-[#44475B]">{row.ce.delta.toFixed(2)}</span>
-                            <div className="flex items-center justify-between gap-0.5 pl-1">
-                              <button
-                                type="button"
-                                onClick={() => handleSelectOptionStrike(row.strike, 'CE')}
-                                className="text-left cursor-pointer"
-                              >
-                                <div className="text-[11px] font-semibold text-[#1E2233]">
-                                  {row.ce.ltp.toFixed(1)}
-                                </div>
-                                <div className="flex items-center gap-1 text-[9px]">
-                                  <span className={cePct >= 0 ? 'text-[#047857]' : 'text-[#B91C1C]'}>
-                                    {cePct >= 0 ? '+' : ''}{cePct.toFixed(0)}%
-                                  </span>
-                                  <span className="text-[#667085]">{formatOiCompact(row.ce.oi)}</span>
-                                </div>
-                              </button>
-                              <div className="hidden group-hover:flex flex-col gap-0.5 font-sans shrink-0">
-                                <button
-                                  type="button"
-                                  title={`${instantTrade ? 'Instant ' : ''}Buy ${row.strike} CE`}
-                                  onClick={() => openOrderTicket(row.strike, 'CE', 'BUY')}
-                                  className="w-4 h-3.5 rounded bg-[#00B386] text-white text-[8px] font-bold leading-none cursor-pointer"
-                                >
-                                  B
-                                </button>
-                                <button
-                                  type="button"
-                                  title={`${instantTrade ? 'Instant ' : ''}Sell ${row.strike} CE`}
-                                  onClick={() => openOrderTicket(row.strike, 'CE', 'SELL')}
-                                  className="w-4 h-3.5 rounded bg-[#EB5B3C] text-white text-[8px] font-bold leading-none cursor-pointer"
-                                >
-                                  S
-                                </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectOptionStrike(row.strike, 'CE')}
+                              title={`Open ${row.strike} CE chart`}
+                              className={`text-left pl-1 py-0.5 rounded cursor-pointer transition-colors ${
+                                ceActive ? 'bg-[#D1FAE5]' : 'hover:bg-[#EBFCF7]'
+                              }`}
+                            >
+                              <div className="text-[11px] font-semibold text-[#1E2233]">
+                                {row.ce.ltp.toFixed(1)}
                               </div>
-                            </div>
+                              <div className="flex items-center gap-1 text-[9px]">
+                                <span className={cePct >= 0 ? 'text-[#047857]' : 'text-[#B91C1C]'}>
+                                  {cePct >= 0 ? '+' : ''}{cePct.toFixed(0)}%
+                                </span>
+                                <span className="text-[#667085]">{formatOiCompact(row.ce.oi)}</span>
+                              </div>
+                            </button>
 
                             <div className="flex flex-col items-center">
                               <span className="text-[11px] font-semibold text-[#1E2233]">
@@ -4388,47 +4663,30 @@ export function GrowwTerminal({
                               </div>
                             </div>
 
-                            <div className="flex items-center justify-end gap-0.5 pr-1">
-                              <div className="hidden group-hover:flex flex-col gap-0.5 font-sans shrink-0">
-                                <button
-                                  type="button"
-                                  title={`${instantTrade ? 'Instant ' : ''}Buy ${row.strike} PE`}
-                                  onClick={() => openOrderTicket(row.strike, 'PE', 'BUY')}
-                                  className="w-4 h-3.5 rounded bg-[#00B386] text-white text-[8px] font-bold leading-none cursor-pointer"
-                                >
-                                  B
-                                </button>
-                                <button
-                                  type="button"
-                                  title={`${instantTrade ? 'Instant ' : ''}Sell ${row.strike} PE`}
-                                  onClick={() => openOrderTicket(row.strike, 'PE', 'SELL')}
-                                  className="w-4 h-3.5 rounded bg-[#EB5B3C] text-white text-[8px] font-bold leading-none cursor-pointer"
-                                >
-                                  S
-                                </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectOptionStrike(row.strike, 'PE')}
+                              title={`Open ${row.strike} PE chart`}
+                              className={`text-right pr-1 py-0.5 rounded cursor-pointer transition-colors ${
+                                peActive ? 'bg-[#FEE2E2]' : 'hover:bg-[#FEF2F0]'
+                              }`}
+                            >
+                              <div className="text-[11px] font-semibold text-[#1E2233]">
+                                {row.pe.ltp.toFixed(1)}
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => handleSelectOptionStrike(row.strike, 'PE')}
-                                className="text-right cursor-pointer"
-                              >
-                                <div className="text-[11px] font-semibold text-[#1E2233]">
-                                  {row.pe.ltp.toFixed(1)}
-                                </div>
-                                <div className="flex items-center justify-end gap-1 text-[9px]">
-                                  <span className="text-[#667085]">{formatOiCompact(row.pe.oi)}</span>
-                                  <span className={pePct >= 0 ? 'text-[#047857]' : 'text-[#B91C1C]'}>
-                                    {pePct >= 0 ? '+' : ''}{pePct.toFixed(0)}%
-                                  </span>
-                                </div>
-                              </button>
-                            </div>
+                              <div className="flex items-center justify-end gap-1 text-[9px]">
+                                <span className="text-[#667085]">{formatOiCompact(row.pe.oi)}</span>
+                                <span className={pePct >= 0 ? 'text-[#047857]' : 'text-[#B91C1C]'}>
+                                  {pePct >= 0 ? '+' : ''}{pePct.toFixed(0)}%
+                                </span>
+                              </div>
+                            </button>
                             <span className="text-center text-[#44475B]">{row.pe.delta.toFixed(2)}</span>
                             <span className="text-center text-[#7C7E8C]">{row.pe.theta.toFixed(1)}</span>
                           </div>
                         ) : (
                           <div
-                            className={`group relative grid grid-cols-3 items-center px-2 py-2 transition-colors font-mono tabular-nums ${
+                            className={`grid grid-cols-3 items-center px-2.5 py-2 transition-colors font-mono tabular-nums ${
                               ceActive || peActive
                                 ? 'bg-[#EBFCF7]'
                                 : isRecentFundflow
@@ -4438,44 +4696,27 @@ export function GrowwTerminal({
                                 : 'hover:bg-[#F8F9FB]'
                             }`}
                           >
-                            {/* Call LTP + Always-Visible OI & B/S */}
-                            <div className="flex items-center justify-between gap-1">
-                              <button
-                                type="button"
-                                onClick={() => handleSelectOptionStrike(row.strike, 'CE')}
-                                className="text-left rounded px-1 py-0.5 cursor-pointer"
-                              >
-                                <div className="text-xs font-semibold text-[#1E2233]">
+                            {/* Call LTP + OI % */}
+                            <button
+                              type="button"
+                              onClick={() => handleSelectOptionStrike(row.strike, 'CE')}
+                              title={`Open ${row.strike} CE chart`}
+                              className={`text-left rounded px-1.5 py-1 cursor-pointer transition-colors ${
+                                ceActive ? 'bg-[#D1FAE5]' : 'hover:bg-[#EBFCF7]'
+                              }`}
+                            >
+                              <div className="flex items-baseline justify-between gap-1">
+                                <span className="text-xs font-semibold text-[#1E2233]">
                                   ₹{row.ce.ltp.toFixed(1)}
-                                </div>
-                                <div className="flex items-center gap-1 text-[9px]">
-                                  <span className={cePct >= 0 ? 'text-[#047857]' : 'text-[#B91C1C]'}>
-                                    {cePct >= 0 ? '+' : ''}{cePct.toFixed(1)}%
-                                  </span>
-                                  <span className="text-[#667085]" title="Call OI & % of total strike OI">
-                                    {formatOiCompact(row.ce.oi)} ({Math.round((row.ce.oi / Math.max(1, row.ce.oi + row.pe.oi)) * 100)}%)
-                                  </span>
-                                </div>
-                              </button>
-                              <div className="hidden group-hover:flex items-center gap-0.5 font-sans shrink-0">
-                                <button
-                                  type="button"
-                                  title={`${instantTrade ? 'Instant ' : ''}Buy ${row.strike} CE`}
-                                  onClick={() => openOrderTicket(row.strike, 'CE', 'BUY')}
-                                  className="w-5 h-5 rounded bg-[#00B386] hover:bg-[#009A72] text-white text-[10px] font-bold cursor-pointer"
-                                >
-                                  B
-                                </button>
-                                <button
-                                  type="button"
-                                  title={`${instantTrade ? 'Instant ' : ''}Sell ${row.strike} CE`}
-                                  onClick={() => openOrderTicket(row.strike, 'CE', 'SELL')}
-                                  className="w-5 h-5 rounded bg-[#EB5B3C] hover:bg-[#D44A2D] text-white text-[10px] font-bold cursor-pointer"
-                                >
-                                  S
-                                </button>
+                                </span>
+                                <span className={`text-[9.5px] font-semibold ${cePct >= 0 ? 'text-[#047857]' : 'text-[#B91C1C]'}`}>
+                                  {cePct >= 0 ? '+' : ''}{cePct.toFixed(1)}%
+                                </span>
                               </div>
-                            </div>
+                              <div className="text-[9.5px] text-[#667085]" title="Call OI & % of total strike OI">
+                                {formatOiCompact(row.ce.oi)} · {ceOiShare}%
+                              </div>
+                            </button>
 
                             {/* Center Strike + M/S/R + Twin OI Bars */}
                             <div className="flex flex-col items-center justify-center px-1">
@@ -4488,7 +4729,7 @@ export function GrowwTerminal({
                                 {isSupport && <span className="px-1 rounded text-[8px] font-bold bg-[#EBFCF7] text-[#008B68]">S</span>}
                                 {isResist && <span className="px-1 rounded text-[8px] font-bold bg-[#FEF2F0] text-[#C94126]">R</span>}
                               </div>
-                              <div className="mt-1 flex items-center gap-0.5 w-14 h-[4px]">
+                              <div className="mt-1 flex items-center gap-0.5 w-16 h-[4px]">
                                 <div className="flex-1 flex justify-end bg-[#F3F4F6] h-full rounded-l overflow-hidden">
                                   <span className="bg-[#EB5B3C] h-full" style={{ width: `${ceOiBar}%` }} />
                                 </div>
@@ -4498,44 +4739,27 @@ export function GrowwTerminal({
                               </div>
                             </div>
 
-                            {/* Put LTP + Hover B/S & OI % */}
-                            <div className="flex items-center justify-end gap-1">
-                              <div className="hidden group-hover:flex items-center gap-0.5 font-sans shrink-0">
-                                <button
-                                  type="button"
-                                  title={`${instantTrade ? 'Instant ' : ''}Buy ${row.strike} PE`}
-                                  onClick={() => openOrderTicket(row.strike, 'PE', 'BUY')}
-                                  className="w-5 h-5 rounded bg-[#00B386] hover:bg-[#009A72] text-white text-[10px] font-bold cursor-pointer"
-                                >
-                                  B
-                                </button>
-                                <button
-                                  type="button"
-                                  title={`${instantTrade ? 'Instant ' : ''}Sell ${row.strike} PE`}
-                                  onClick={() => openOrderTicket(row.strike, 'PE', 'SELL')}
-                                  className="w-5 h-5 rounded bg-[#EB5B3C] hover:bg-[#D44A2D] text-white text-[10px] font-bold cursor-pointer"
-                                >
-                                  S
-                                </button>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => handleSelectOptionStrike(row.strike, 'PE')}
-                                className="text-right rounded px-1 py-0.5 cursor-pointer"
-                              >
-                                <div className="text-xs font-semibold text-[#1E2233]">
+                            {/* Put LTP + OI % */}
+                            <button
+                              type="button"
+                              onClick={() => handleSelectOptionStrike(row.strike, 'PE')}
+                              title={`Open ${row.strike} PE chart`}
+                              className={`text-right rounded px-1.5 py-1 cursor-pointer transition-colors ${
+                                peActive ? 'bg-[#FEE2E2]' : 'hover:bg-[#FEF2F0]'
+                              }`}
+                            >
+                              <div className="flex items-baseline justify-between gap-1">
+                                <span className={`text-[9.5px] font-semibold ${pePct >= 0 ? 'text-[#047857]' : 'text-[#B91C1C]'}`}>
+                                  {pePct >= 0 ? '+' : ''}{pePct.toFixed(1)}%
+                                </span>
+                                <span className="text-xs font-semibold text-[#1E2233]">
                                   ₹{row.pe.ltp.toFixed(1)}
-                                </div>
-                                <div className="flex items-center justify-end gap-1 text-[9px]">
-                                  <span className="text-[#667085]" title="Put OI & % of total strike OI">
-                                    {formatOiCompact(row.pe.oi)} ({Math.round((row.pe.oi / Math.max(1, row.ce.oi + row.pe.oi)) * 100)}%)
-                                  </span>
-                                  <span className={pePct >= 0 ? 'text-[#047857]' : 'text-[#B91C1C]'}>
-                                    {pePct >= 0 ? '+' : ''}{pePct.toFixed(1)}%
-                                  </span>
-                                </div>
-                              </button>
-                            </div>
+                                </span>
+                              </div>
+                              <div className="text-[9.5px] text-[#667085]" title="Put OI & % of total strike OI">
+                                {peOiShare}% · {formatOiCompact(row.pe.oi)}
+                              </div>
+                            </button>
                           </div>
                         )}
                       </div>
@@ -4559,14 +4783,10 @@ export function GrowwTerminal({
                       ? `Upstox Live · Lot ${activeLotSize}`
                       : liveChainLoading
                       ? 'Connecting Upstox...'
-                      : liveChainError
-                      ? 'Modelled · Hover strike for B/S'
-                      : activeQuote?.live
-                      ? 'Live spot · Hover for B/S'
-                      : 'Fallback · Hover for B/S'}
+                      : 'Click any LTP to view option chart'}
                   </span>
                   <span className="font-mono text-[#7C7E8C] tabular-nums shrink-0">
-                    PCR {chain.pcr.toFixed(2)} · MP {chain.maxPain}
+                    {chainInsights.visibleRows.length} strikes
                   </span>
                 </div>
               </div>

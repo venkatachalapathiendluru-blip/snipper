@@ -1,13 +1,13 @@
 import express, { type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
-import { mountPairTrading } from './pairTrading';
-import { mountHlcTrading } from './hlcTrading';
-import { mountAlgoEngine } from './algoEngine';
+import { mountPairTrading } from './pairTrading.ts';
+import { mountHlcTrading } from './hlcTrading.ts';
+import { mountAlgoEngine } from './algoEngine.ts';
+import { mountOvernightTracker } from './overnightTracker.ts';
 import dotenv from 'dotenv';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import {
   DEFAULT_SNIPPER_FORMULA,
   deriveSnipperRecord,
@@ -19,9 +19,20 @@ import {
   SNIPPER_SEED,
   type SnipperFormulaId,
   type SnipperRecord,
-} from './src/engine/snipper';
-import { closedHlcBars } from './src/engine/hlcReplay';
-import { getIstDateKey } from './src/engine/indicators';
+} from './src/engine/snipper.ts';
+import { closedHlcBars } from './src/engine/hlcReplay.ts';
+import { getIstDateKey } from './src/engine/indicators.ts';
+import { runStrategyAnalysis } from './src/engine/strategies.ts';
+import {
+  DEFAULT_OPTION_BT_CONFIG,
+  runOptionBacktest,
+  TIME_BUCKET_META,
+  type OptionDteMode,
+  type OptionFilterMode,
+  type OptionStrikeMode,
+  type TimeBucketId,
+} from './src/engine/optionBacktest.ts';
+import { DEFAULT_STRATEGY_PARAMS, type StrategyId } from './src/types/trading.ts';
 
 dotenv.config();
 
@@ -57,7 +68,7 @@ function isSnipperRecord(value: unknown): value is SnipperRecord {
   const record = value as Partial<SnipperRecord>;
   const numeric = [record.high, record.low, record.close, record.fundFlow, record.ceStrike, record.peStrike, record.ce, record.pe];
   return typeof record.id === 'string' && typeof record.date === 'string'
-    && ['NIFTY50', 'SENSEX', 'BANKNIFTY'].includes(String(record.symbol))
+    && ['NIFTY50', 'SENSEX', 'BANKNIFTY', 'CRUDEOIL'].includes(String(record.symbol))
     && (record.inputDate === undefined || (typeof record.inputDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(record.inputDate)))
     && (record.sessionStatus === undefined || record.sessionStatus === 'trading' || record.sessionStatus === 'holiday')
     && numeric.every((number) => typeof number === 'number' && Number.isFinite(number) && number >= 0);
@@ -727,41 +738,63 @@ async function fetchYahooHistory(
   interval: TimeframeId,
   range: RangeId
 ): Promise<{ candles: Candle[]; volumeEstimated: boolean } | null> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 7500);
+  const encodedTicker = encodeURIComponent(cfg.yahooTicker);
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodedTicker}?interval=${encodeURIComponent(interval)}&range=${encodeURIComponent(range)}&includePrePost=false`;
+
+  type YahooChartJson = {
+    chart?: {
+      result?: Array<{
+        timestamp?: number[];
+        indicators?: {
+          quote?: Array<{
+            open?: Array<number | null>;
+            high?: Array<number | null>;
+            low?: Array<number | null>;
+            close?: Array<number | null>;
+            volume?: Array<number | null>;
+          }>;
+        };
+      }>;
+    };
+  };
+
+  let json: YahooChartJson | null = null;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 7500);
+    try {
+      const resp = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; NiftyDesk/1.0)',
+          Accept: 'application/json',
+        },
+      });
+      if (resp.ok) {
+        json = (await resp.json()) as YahooChartJson;
+        break;
+      }
+      if ((resp.status === 429 || resp.status >= 500) && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
+      return null;
+    } catch {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
+      return null;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
 
   try {
-    const encodedTicker = encodeURIComponent(cfg.yahooTicker);
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodedTicker}?interval=${encodeURIComponent(interval)}&range=${encodeURIComponent(range)}&includePrePost=false`;
-
-    const resp = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; NiftyDesk/1.0)',
-        Accept: 'application/json',
-      },
-    });
-
-    if (!resp.ok) {
+    if (!json) {
       return null;
     }
-
-    const json = (await resp.json()) as {
-      chart?: {
-        result?: Array<{
-          timestamp?: number[];
-          indicators?: {
-            quote?: Array<{
-              open?: Array<number | null>;
-              high?: Array<number | null>;
-              low?: Array<number | null>;
-              close?: Array<number | null>;
-              volume?: Array<number | null>;
-            }>;
-          };
-        }>;
-      };
-    };
 
     const result = json.chart?.result?.[0];
     const timestamps = result?.timestamp;
@@ -841,8 +874,6 @@ async function fetchYahooHistory(
     };
   } catch {
     return null;
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
@@ -975,7 +1006,7 @@ async function startServer() {
   app.get('/api/snipper/level-stats', async (req: Request, res: Response) => {
     const rawSym = String(req.query.symbol ?? 'NIFTY50').toUpperCase();
     const symbolId: SymbolId =
-      rawSym === 'BANKNIFTY' || rawSym === 'SENSEX' ? rawSym : 'NIFTY50';
+      rawSym === 'BANKNIFTY' || rawSym === 'SENSEX' || rawSym === 'CRUDEOIL' ? rawSym : 'NIFTY50';
     const rawFormula = String(req.query.formula ?? DEFAULT_SNIPPER_FORMULA);
     const activeFormula: SnipperFormulaId = isSnipperFormulaId(rawFormula)
       ? rawFormula
@@ -987,7 +1018,7 @@ async function startServer() {
       let rawCandles: Candle[] = [];
       const token = process.env.UPSTOX_ACCESS_TOKEN?.trim();
       const scale = symbolId === 'BANKNIFTY' ? 1400 : 2000;
-      if (token) {
+      if (token && cfg.upstoxInstrumentKey) {
         const up = await fetchUpstoxSeries(cfg.upstoxInstrumentKey, '15m', '1mo', token, scale);
         if (up && up.candles.length >= 25) {
           rawCandles = up.candles;
@@ -1002,7 +1033,7 @@ async function startServer() {
         }
       }
 
-      const bars = closedHlcBars(rawCandles);
+      const bars = symbolId === 'CRUDEOIL' ? rawCandles : closedHlcBars(rawCandles);
       const byDate = new Map<string, Candle[]>();
       for (const bar of bars) {
         const k = getIstDateKey(bar.time);
@@ -1011,9 +1042,39 @@ async function startServer() {
         byDate.set(k, arr);
       }
 
-      const symRecords = snipperRecords
+      let symRecords = snipperRecords
         .filter((r) => r.symbol === symbolId)
         .sort((a, b) => a.date.localeCompare(b.date));
+
+      // For CRUDEOIL (or before enough daily records exist), derive rolling prior-session records directly from real candles
+      if (symbolId === 'CRUDEOIL' && symRecords.length < 3) {
+        const dates = Array.from(byDate.keys()).sort();
+        const synthetic: SnipperRecord[] = [];
+        for (let i = 1; i < dates.length; i++) {
+          const prevBars = byDate.get(dates[i - 1])!;
+          if (prevBars.length < 8) continue;
+          const hi = Math.max(...prevBars.map((b) => b.high));
+          const lo = Math.min(...prevBars.map((b) => b.low));
+          const cl = prevBars[prevBars.length - 1].close;
+          const ff = Math.round(cl);
+          const estStraddle = Math.max(0.25, Number(((hi - lo) * 0.22).toFixed(2)));
+          synthetic.push({
+            id: `CRUDEOIL:${dates[i]}`,
+            symbol: 'CRUDEOIL',
+            date: dates[i],
+            inputDate: dates[i - 1],
+            high: Number(hi.toFixed(2)),
+            low: Number(lo.toFixed(2)),
+            close: Number(cl.toFixed(2)),
+            fundFlow: ff,
+            ceStrike: ff + 1,
+            peStrike: ff - 1,
+            ce: estStraddle,
+            pe: estStraddle,
+          });
+        }
+        symRecords = synthetic;
+      }
 
       let matched = 0;
       let touchH2 = 0;
@@ -1093,7 +1154,7 @@ async function startServer() {
       });
       const splitIdx = Math.floor((matchedRecs.length * 2) / 3);
       const splitDate = matchedRecs[splitIdx]?.date ?? '2026-12-17';
-      const slipPts = symbolId === 'NIFTY50' ? 3 : symbolId === 'BANKNIFTY' ? 8 : symbolId === 'SENSEX' ? 10 : 3;
+      const slipPts = symbolId === 'NIFTY50' ? 3 : symbolId === 'BANKNIFTY' ? 8 : symbolId === 'SENSEX' ? 10 : 0.04;
       const pct = (n: number, d: number) => (d > 0 ? Number(((n / d) * 100).toFixed(0)) : 0);
 
       const formulaOrder: SnipperFormulaId[] = ['classic_pivot', 'hybrid_2611', 'original_2611'];
@@ -1133,7 +1194,7 @@ async function startServer() {
           if (!trade) continue;
           const risk = Math.abs(trade.entry - trade.stop);
           const reward = Math.abs(trade.target - trade.entry);
-          if (risk <= 1) continue;
+          if (risk <= (symbolId === 'CRUDEOIL' ? 0.05 : 1)) continue;
           rrSum += reward / risk;
 
           let exit = dayClose;
@@ -1213,6 +1274,514 @@ async function startServer() {
     }
   });
 
+  // Enhanced SNIPPER Success-Ratio Backtest across 5 rule variants on real 15m sessions
+  app.get('/api/snipper/enhanced-backtest', async (req: Request, res: Response) => {
+    const rawSym = String(req.query.symbol ?? 'NIFTY50').toUpperCase();
+    const symbolId: SymbolId =
+      rawSym === 'BANKNIFTY' || rawSym === 'SENSEX' || rawSym === 'CRUDEOIL' ? rawSym : 'NIFTY50';
+    const cfg = SYMBOLS[symbolId];
+    const slipPts = symbolId === 'NIFTY50' ? 3 : symbolId === 'BANKNIFTY' ? 8 : symbolId === 'SENSEX' ? 10 : 0.04;
+    const minRisk = symbolId === 'CRUDEOIL' ? 0.05 : 1;
+
+    try {
+      let source = 'unavailable';
+      let rawCandles: Candle[] = [];
+      const token = process.env.UPSTOX_ACCESS_TOKEN?.trim();
+      const scale = symbolId === 'BANKNIFTY' ? 1400 : 2000;
+      if (token && cfg.upstoxInstrumentKey) {
+        const up = await fetchUpstoxSeries(cfg.upstoxInstrumentKey, '15m', '1mo', token, scale);
+        if (up && up.candles.length >= 40) {
+          rawCandles = up.candles;
+          source = 'upstox_live';
+        }
+      }
+      if (rawCandles.length < 40) {
+        const yh = await fetchYahooHistory(cfg, '15m', '1mo');
+        if (yh && yh.candles.length >= 40) {
+          rawCandles = yh.candles;
+          source = 'yahoo_live';
+        }
+      }
+      if (rawCandles.length < 40) {
+        res.status(422).json({ error: `Not enough ${symbolId} 15m candles for enhanced backtest.` });
+        return;
+      }
+
+      const bars = symbolId === 'CRUDEOIL' ? rawCandles : closedHlcBars(rawCandles);
+      // Compute rolling EMA20 across the full intraday series
+      const ema20: number[] = [];
+      const k = 2 / (20 + 1);
+      for (let i = 0; i < bars.length; i++) {
+        ema20.push(i === 0 ? bars[i].close : bars[i].close * k + ema20[i - 1] * (1 - k));
+      }
+
+      const byDate = new Map<string, Array<{ bar: Candle; ema: number }>>();
+      for (let i = 0; i < bars.length; i++) {
+        const d = getIstDateKey(bars[i].time);
+        const list = byDate.get(d) ?? [];
+        list.push({ bar: bars[i], ema: ema20[i] });
+        byDate.set(d, list);
+      }
+
+      const dates = Array.from(byDate.keys()).sort();
+      const sessionMeta: Array<{ date: string; high: number; low: number; close: number; range: number }> = [];
+      for (const d of dates) {
+        const arr = byDate.get(d)!;
+        if (arr.length < 8) continue;
+        const hi = Math.max(...arr.map((x) => x.bar.high));
+        const lo = Math.min(...arr.map((x) => x.bar.low));
+        const cl = arr[arr.length - 1].bar.close;
+        sessionMeta.push({ date: d, high: hi, low: lo, close: cl, range: hi - lo });
+      }
+      const avgRange =
+        sessionMeta.length > 0
+          ? sessionMeta.reduce((s, m) => s + m.range, 0) / sessionMeta.length
+          : 1;
+
+      interface VariantSpec {
+        id: string;
+        label: string;
+        rule: string;
+        useEma: boolean;
+        useStrongClose: boolean;
+        useNoChase: boolean;
+        useRangeGuard: boolean;
+        usePartialBe: boolean;
+      }
+
+      const variants: VariantSpec[] = [
+        {
+          id: 'base',
+          label: 'Base Classic Pivot',
+          rule: 'First 15m close past H2/L2 → Target H1/L1 · Stop Pivot',
+          useEma: false,
+          useStrongClose: false,
+          useNoChase: false,
+          useRangeGuard: false,
+          usePartialBe: false,
+        },
+        {
+          id: 'ema20',
+          label: '+ EMA20 Trend Bias',
+          rule: 'Require close above EMA20 (CE) / below EMA20 (PE)',
+          useEma: true,
+          useStrongClose: false,
+          useNoChase: false,
+          useRangeGuard: false,
+          usePartialBe: false,
+        },
+        {
+          id: 'strong_close',
+          label: '+ Strong Close Filter',
+          rule: 'Close in top/bottom 35% of candle (blocks fakeout wicks)',
+          useEma: false,
+          useStrongClose: true,
+          useNoChase: false,
+          useRangeGuard: false,
+          usePartialBe: false,
+        },
+        {
+          id: 'no_chase',
+          label: '+ No-Chase & Range Guard',
+          rule: 'Skip >65% extended breaks & bloated (>1.8× avg) prior days',
+          useEma: false,
+          useStrongClose: false,
+          useNoChase: true,
+          useRangeGuard: true,
+          usePartialBe: false,
+        },
+        {
+          id: 'snipper_pro',
+          label: 'SNIPPER Pro Combo',
+          rule: 'EMA20 + Strong Close + No-Chase + BE stop at +0.6R',
+          useEma: true,
+          useStrongClose: true,
+          useNoChase: true,
+          useRangeGuard: true,
+          usePartialBe: true,
+        },
+      ];
+
+      const results = variants.map((v) => {
+        let trades = 0;
+        let wins = 0;
+        let losses = 0;
+        let breakevens = 0;
+        let grossWin = 0;
+        let grossLoss = 0;
+        let totalR = 0;
+        let netPoints = 0;
+        let peakR = 0;
+        let maxDdR = 0;
+
+        for (let sIdx = 1; sIdx < sessionMeta.length; sIdx++) {
+          const prev = sessionMeta[sIdx - 1];
+          const cur = sessionMeta[sIdx];
+          if (v.useRangeGuard && prev.range > avgRange * 1.8) continue;
+
+          const p = (prev.high + prev.low + prev.close) / 3;
+          const diff = prev.high - prev.low;
+          const h2 = 2 * p - prev.low;
+          const h1 = p + diff;
+          const l2 = 2 * p - prev.high;
+          const l1 = p - diff;
+          const dayItems = byDate.get(cur.date)!;
+
+          let trade: { dir: 1 | -1; entry: number; stop: number; target: number; idx: number } | null = null;
+          for (let i = 0; i < dayItems.length - 1; i++) {
+            const { bar: b, ema } = dayItems[i];
+            const cRange = Math.max(0.0001, b.high - b.low);
+            const closeLoc = (b.close - b.low) / cRange;
+
+            if (b.close > h2 && b.close < h1) {
+              if (v.useEma && b.close < ema) continue;
+              if (v.useStrongClose && closeLoc < 0.65) continue;
+              if (v.useNoChase && (b.close - h2) / Math.max(0.0001, h1 - h2) > 0.65) continue;
+              trade = { dir: 1, entry: b.close, stop: p, target: h1, idx: i };
+              break;
+            }
+            if (b.close < l2 && b.close > l1) {
+              if (v.useEma && b.close > ema) continue;
+              if (v.useStrongClose && closeLoc > 0.35) continue;
+              if (v.useNoChase && (l2 - b.close) / Math.max(0.0001, l2 - l1) > 0.65) continue;
+              trade = { dir: -1, entry: b.close, stop: p, target: l1, idx: i };
+              break;
+            }
+          }
+
+          if (!trade) continue;
+          const risk = Math.abs(trade.entry - trade.stop);
+          if (risk <= minRisk) continue;
+
+          let stop = trade.stop;
+          let beArmed = false;
+          let exit = dayItems[dayItems.length - 1].bar.close;
+
+          for (let j = trade.idx + 1; j < dayItems.length; j++) {
+            const b = dayItems[j].bar;
+            if (trade.dir === 1) {
+              if (b.low <= stop) { exit = stop; break; }
+              if (b.high >= trade.target) { exit = trade.target; break; }
+              if (v.usePartialBe && !beArmed && b.high >= trade.entry + risk * 0.6) {
+                stop = trade.entry;
+                beArmed = true;
+              }
+            } else {
+              if (b.high >= stop) { exit = stop; break; }
+              if (b.low <= trade.target) { exit = trade.target; break; }
+              if (v.usePartialBe && !beArmed && b.low <= trade.entry - risk * 0.6) {
+                stop = trade.entry;
+                beArmed = true;
+              }
+            }
+          }
+
+          const rawPts = trade.dir === 1 ? exit - trade.entry : trade.entry - exit;
+          const nPts = rawPts - slipPts;
+          const rMult = nPts / risk;
+          trades++;
+          totalR += rMult;
+          netPoints += nPts;
+          if (beArmed && Math.abs(exit - trade.entry) <= Math.max(slipPts, 0.01)) {
+            breakevens++;
+          } else if (nPts > 0) {
+            wins++;
+            grossWin += nPts;
+          } else {
+            losses++;
+            grossLoss += Math.abs(nPts);
+          }
+          if (totalR > peakR) peakR = totalR;
+          maxDdR = Math.max(maxDdR, peakR - totalR);
+        }
+
+        const decided = wins + losses;
+        const winRate = decided > 0 ? Math.round((wins / decided) * 100) : 0;
+        const pf = grossLoss > 0 ? Number((grossWin / grossLoss).toFixed(2)) : grossWin > 0 ? 9.9 : 0;
+
+        return {
+          id: v.id,
+          label: v.label,
+          rule: v.rule,
+          trades,
+          wins,
+          losses,
+          breakevens,
+          winRate,
+          profitFactor: pf,
+          totalR: Number(totalR.toFixed(2)),
+          avgR: trades > 0 ? Number((totalR / trades).toFixed(2)) : 0,
+          netPoints: Number(netPoints.toFixed(symbolId === 'CRUDEOIL' ? 2 : 1)),
+          maxDdR: Number(maxDdR.toFixed(2)),
+        };
+      });
+
+      const best = [...results]
+        .filter((r) => r.trades >= 3)
+        .sort((a, b) => b.totalR - a.totalR || b.winRate - a.winRate)[0] ?? results[0];
+
+      res.json({
+        symbol: symbolId,
+        source,
+        sessionsTested: Math.max(0, sessionMeta.length - 1),
+        unit: symbolId === 'CRUDEOIL' ? 'USD' : 'pts',
+        bestVariantId: best?.id ?? 'base',
+        results,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Enhanced SNIPPER backtest failed.' });
+    }
+  });
+
+  // Real Multi-Index Option Trading Optimizer (Delta, Gamma, Theta, DTE, Charges & Time-of-Day Edge)
+  app.get('/api/backtest/option-optimizer', async (req: Request, res: Response) => {
+    const rawDte = String(req.query.dte ?? '2_3d');
+    const dteMode: OptionDteMode =
+      rawDte === '0_1d' || rawDte === '4_6d' ? rawDte : '2_3d';
+    const ivParam = Number(req.query.iv ?? 13.5);
+    const ivPct = Number.isFinite(ivParam) ? Math.max(8, Math.min(45, ivParam)) : 13.5;
+
+    const indexIds: SymbolId[] = ['NIFTY50', 'BANKNIFTY', 'SENSEX'];
+    const timeframes: Array<{ tf: '5m' | '15m'; range: RangeId; barMin: number }> = [
+      { tf: '5m', range: '1mo', barMin: 5 },
+      { tf: '15m', range: '3mo', barMin: 15 },
+    ];
+    const strategies: StrategyId[] = ['vwap_orb', 'order_blocks', 'sniper'];
+    const strikes: OptionStrikeMode[] = ['ITM1', 'ATM', 'OTM1'];
+    const filters: OptionFilterMode[] = ['raw', 'skip_midday', 'time_stop', 'option_pro'];
+    const token = process.env.UPSTOX_ACCESS_TOKEN?.trim();
+
+    try {
+      interface OptRow {
+        symbol: SymbolId;
+        timeframe: '5m' | '15m';
+        strategyId: StrategyId;
+        strategyName: string;
+        strikeMode: OptionStrikeMode;
+        filterMode: OptionFilterMode;
+        trades: number;
+        wins: number;
+        losses: number;
+        winRate: number;
+        profitFactor: number;
+        grossOptPnlRs: number;
+        thetaPaidRs: number;
+        chargesRs: number;
+        netOptPnlRs: number;
+        avgR: number;
+        maxDdRs: number;
+        avgHoldMin: number;
+        score: number;
+        source: string;
+      }
+
+      const allRows: OptRow[] = [];
+      const windowAgg: Record<TimeBucketId, { trades: number; wins: number; theta: number; net: number; holdSum: number }> = {
+        opening: { trades: 0, wins: 0, theta: 0, net: 0, holdSum: 0 },
+        morning: { trades: 0, wins: 0, theta: 0, net: 0, holdSum: 0 },
+        midday: { trades: 0, wins: 0, theta: 0, net: 0, holdSum: 0 },
+        power_hour: { trades: 0, wins: 0, theta: 0, net: 0, holdSum: 0 },
+      };
+      const strikeAgg: Record<OptionStrikeMode, { trades: number; wins: number; losses: number; theta: number; charges: number; net: number }> = {
+        ITM1: { trades: 0, wins: 0, losses: 0, theta: 0, charges: 0, net: 0 },
+        ATM: { trades: 0, wins: 0, losses: 0, theta: 0, charges: 0, net: 0 },
+        OTM1: { trades: 0, wins: 0, losses: 0, theta: 0, charges: 0, net: 0 },
+      };
+      const filterAgg: Record<OptionFilterMode, { trades: number; wins: number; losses: number; theta: number; net: number }> = {
+        raw: { trades: 0, wins: 0, losses: 0, theta: 0, net: 0 },
+        skip_midday: { trades: 0, wins: 0, losses: 0, theta: 0, net: 0 },
+        time_stop: { trades: 0, wins: 0, losses: 0, theta: 0, net: 0 },
+        option_pro: { trades: 0, wins: 0, losses: 0, theta: 0, net: 0 },
+      };
+
+      const dataSources: Record<string, { source: string; candles: number }> = {};
+
+      for (const sym of indexIds) {
+        const cfg = SYMBOLS[sym];
+        const scale = sym === 'BANKNIFTY' ? 1400 : 2000;
+        for (const { tf, range, barMin } of timeframes) {
+          let candles: Candle[] = [];
+          let source = 'unavailable';
+          if (token && cfg.upstoxInstrumentKey) {
+            const up = await fetchUpstoxSeries(cfg.upstoxInstrumentKey, tf, range, token, scale);
+            if (up && up.candles.length >= 60) {
+              candles = up.candles;
+              source = 'upstox_live';
+            }
+          }
+          if (candles.length < 60) {
+            const yh = await fetchYahooHistory(cfg, tf, range);
+            if (yh && yh.candles.length >= 60) {
+              candles = yh.candles;
+              source = 'yahoo_live';
+            }
+          }
+          dataSources[`${sym}_${tf}`] = { source, candles: candles.length };
+          if (candles.length < 60) continue;
+
+          const analysis = runStrategyAnalysis(candles, tf, DEFAULT_STRATEGY_PARAMS);
+
+          for (const strikeMode of strikes) {
+            for (const filterMode of filters) {
+              const bt = runOptionBacktest(
+                candles,
+                analysis.signals,
+                strategies,
+                {
+                  ...DEFAULT_OPTION_BT_CONFIG,
+                  strikeMode,
+                  dteMode,
+                  filterMode,
+                  ivPct,
+                  lotSize: cfg.lotSize,
+                  barMinutes: barMin,
+                },
+                DEFAULT_STRATEGY_PARAMS
+              );
+
+              // Aggregate raw ATM time-of-day edge cleanly (no double-filtering distortion)
+              if (strikeMode === 'ATM' && filterMode === 'raw') {
+                for (const b of bt.byTimeBucket) {
+                  const a = windowAgg[b.id];
+                  a.trades += b.trades;
+                  a.wins += Math.round((b.winRate / 100) * b.trades);
+                  a.theta += b.thetaPaidRs;
+                  a.net += b.netOptPnlRs;
+                  a.holdSum += b.avgHoldMin * b.trades;
+                }
+              }
+              if (filterMode === 'option_pro') {
+                strikeAgg[strikeMode].trades += bt.totalTrades;
+                strikeAgg[strikeMode].wins += bt.wins;
+                strikeAgg[strikeMode].losses += bt.losses;
+                strikeAgg[strikeMode].theta += bt.thetaPaidRs;
+                strikeAgg[strikeMode].charges += bt.chargesRs;
+                strikeAgg[strikeMode].net += bt.netOptPnlRs;
+              }
+              if (strikeMode === 'ITM1') {
+                filterAgg[filterMode].trades += bt.totalTrades;
+                filterAgg[filterMode].wins += bt.wins;
+                filterAgg[filterMode].losses += bt.losses;
+                filterAgg[filterMode].theta += bt.thetaPaidRs;
+                filterAgg[filterMode].net += bt.netOptPnlRs;
+              }
+
+              for (const row of bt.byStrategy) {
+                if (row.trades < 3) continue;
+                const ddPenalty = row.maxDdRs * 0.25;
+                const score = Number(
+                  ((row.netOptPnlRs - ddPenalty) * Math.min(2.5, Math.max(0.4, row.profitFactor))).toFixed(1)
+                );
+                allRows.push({
+                  symbol: sym,
+                  timeframe: tf,
+                  strategyId: row.strategyId,
+                  strategyName: row.name,
+                  strikeMode,
+                  filterMode,
+                  trades: row.trades,
+                  wins: row.wins,
+                  losses: row.losses,
+                  winRate: row.winRate,
+                  profitFactor: row.profitFactor,
+                  grossOptPnlRs: row.grossOptPnlRs,
+                  thetaPaidRs: row.thetaPaidRs,
+                  chargesRs: row.chargesRs,
+                  netOptPnlRs: row.netOptPnlRs,
+                  avgR: row.avgR,
+                  maxDdRs: row.maxDdRs,
+                  avgHoldMin: row.avgHoldMin,
+                  score,
+                  source,
+                });
+              }
+            }
+          }
+        }
+      }
+
+      const leaderboard = [...allRows]
+        .sort((a, b) => b.score - a.score || b.netOptPnlRs - a.netOptPnlRs)
+        .slice(0, 15);
+      const bestOverall = leaderboard[0] ?? null;
+
+      const byTimeBucket = (['opening', 'morning', 'midday', 'power_hour'] as TimeBucketId[]).map((id) => {
+        const a = windowAgg[id];
+        return {
+          id,
+          label: TIME_BUCKET_META[id].label,
+          windowIst: TIME_BUCKET_META[id].windowIst,
+          trades: a.trades,
+          winRate: a.trades > 0 ? Math.round((a.wins / a.trades) * 100) : 0,
+          thetaPaidRs: Math.round(a.theta),
+          netOptPnlRs: Math.round(a.net),
+          avgHoldMin: a.trades > 0 ? Math.round(a.holdSum / a.trades) : 0,
+        };
+      });
+
+      const strikeComparison = strikes.map((s) => {
+        const a = strikeAgg[s];
+        const dec = a.wins + a.losses;
+        return {
+          strikeMode: s,
+          trades: a.trades,
+          winRate: dec > 0 ? Math.round((a.wins / dec) * 100) : 0,
+          thetaPaidRs: Math.round(a.theta),
+          chargesRs: Math.round(a.charges),
+          netOptPnlRs: Math.round(a.net),
+        };
+      });
+
+      const filterComparison = filters.map((f) => {
+        const a = filterAgg[f];
+        const dec = a.wins + a.losses;
+        return {
+          filterMode: f,
+          trades: a.trades,
+          winRate: dec > 0 ? Math.round((a.wins / dec) * 100) : 0,
+          thetaPaidRs: Math.round(a.theta),
+          netOptPnlRs: Math.round(a.net),
+        };
+      });
+
+      const bestStrike = [...strikeComparison].sort((a, b) => b.netOptPnlRs - a.netOptPnlRs)[0];
+      const worstWindow = [...byTimeBucket].sort((a, b) => a.netOptPnlRs - b.netOptPnlRs)[0];
+      const bestWindow = [...byTimeBucket].sort((a, b) => b.netOptPnlRs - a.netOptPnlRs)[0];
+
+      const recommendations: string[] = [];
+      if (bestOverall) {
+        recommendations.push(
+          `Top risk-adjusted option setup: ${bestOverall.symbol} ${bestOverall.timeframe} · ${bestOverall.strategyName} · ${bestOverall.strikeMode} · ${bestOverall.filterMode.replaceAll('_', ' ')} (${bestOverall.winRate}% WR, PF ${bestOverall.profitFactor.toFixed(2)}, Net ₹${Math.round(bestOverall.netOptPnlRs)}).`
+        );
+      }
+      if (bestStrike) {
+        recommendations.push(
+          `${bestStrike.strikeMode} outperformed other strikes after theta & charges (Net ₹${bestStrike.netOptPnlRs}, Theta paid ₹${bestStrike.thetaPaidRs}).`
+        );
+      }
+      if (bestWindow && worstWindow) {
+        recommendations.push(
+          `Trade strongest window ${bestWindow.label} (${bestWindow.windowIst}, Net ₹${bestWindow.netOptPnlRs}) and stay cautious during ${worstWindow.label} (${worstWindow.windowIst}, Net ₹${worstWindow.netOptPnlRs}).`
+        );
+      }
+
+      res.json({
+        dteMode,
+        ivPct,
+        testedCombos: allRows.length,
+        dataSources,
+        bestOverall,
+        leaderboard,
+        byTimeBucket,
+        strikeComparison,
+        filterComparison,
+        recommendations,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Option optimizer failed.' });
+    }
+  });
+
   app.put('/api/snipper/records', (req: Request, res: Response) => {
     const records = (req.body as { records?: unknown })?.records;
     if (!Array.isArray(records) || records.length > 20000 || !records.every(isSnipperRecord)) {
@@ -1270,7 +1839,7 @@ async function startServer() {
 
   // Auto-generate tomorrow's SNIPPER records after 20:00 IST (8:00 PM IST) using Upstox EOD closes
   const SNIPPER_AUTO_HOUR_IST = 20;
-  const SNIPPER_AUTO_SYMBOLS: SymbolId[] = ['NIFTY50', 'BANKNIFTY', 'SENSEX'];
+  const SNIPPER_AUTO_SYMBOLS: SymbolId[] = ['NIFTY50', 'BANKNIFTY', 'SENSEX', 'CRUDEOIL'];
   const getIstHourMinute = (ms = Date.now()): { date: string; hour: number; minute: number; minutesOfDay: number } => {
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Kolkata',
@@ -1307,6 +1876,10 @@ async function startServer() {
   };
 
   const computeRoundHundredStrikes = (symbol: SymbolId, close: number): { fundFlow: number; ceStrike: number; peStrike: number } => {
+    if (symbol === 'CRUDEOIL') {
+      const fundFlow = Math.round(close);
+      return { fundFlow, ceStrike: fundFlow + 1, peStrike: fundFlow - 1 };
+    }
     if (symbol === 'NIFTY50') {
       const fundFlow = Math.round(close / 50) * 50;
       if (fundFlow % 100 === 0) {
@@ -1501,6 +2074,40 @@ async function startServer() {
         }
 
         const cfg = SYMBOLS[symbol];
+        if (symbol === 'CRUDEOIL') {
+          const yh = await fetchYahooHistory(cfg, '1d', '1mo');
+          const dayBars = yh?.candles ?? [];
+          if (dayBars.length < 2) {
+            errors.push('CRUDEOIL: Yahoo Finance daily bars unavailable.');
+            continue;
+          }
+          // Pick latest completed session bar (or latest bar if after 15:35 IST)
+          const lastBar = dayBars[dayBars.length - 1];
+          const recent10 = dayBars.slice(-10);
+          const avgRng = recent10.reduce((s, b) => s + (b.high - b.low), 0) / recent10.length;
+          const estPremium = Math.max(0.25, Number((avgRng * 0.22).toFixed(2)));
+          const { fundFlow, ceStrike, peStrike } = computeRoundHundredStrikes('CRUDEOIL', lastBar.close);
+          const row: SnipperRecord = {
+            id,
+            symbol: 'CRUDEOIL',
+            date: targetDate,
+            inputDate,
+            high: Number(lastBar.high.toFixed(2)),
+            low: Number(lastBar.low.toFixed(2)),
+            close: Number(lastBar.close.toFixed(2)),
+            fundFlow,
+            ceStrike,
+            peStrike,
+            ce: estPremium,
+            pe: estPremium,
+          };
+          const idx = nextRecords.findIndex((r) => r.id === id);
+          if (idx >= 0) nextRecords[idx] = row;
+          else nextRecords.push(row);
+          created.push(row);
+          details[symbol] = { expiry: 'CL=F Continuous', source: 'yahoo_live' };
+          continue;
+        }
         const underlying = cfg.upstoxInstrumentKey;
         const spotBar = await fetchDayOhlcForDate(token, underlying, inputDate, true);
         if (!spotBar) {
@@ -1625,6 +2232,7 @@ async function startServer() {
       NIFTY50: snipperRecords.some((r) => r.id === `NIFTY50:${targetDate}`),
       BANKNIFTY: snipperRecords.some((r) => r.id === `BANKNIFTY:${targetDate}`),
       SENSEX: snipperRecords.some((r) => r.id === `SENSEX:${targetDate}`),
+      CRUDEOIL: snipperRecords.some((r) => r.id === `CRUDEOIL:${targetDate}`),
     };
     res.json({
       enabled: true,
@@ -1637,7 +2245,11 @@ async function startServer() {
       lastStatus: snipperAutoState.lastStatus,
       lastMessage: snipperAutoState.lastMessage,
       generatedForTarget,
-      allGenerated: generatedForTarget.NIFTY50 && generatedForTarget.BANKNIFTY && generatedForTarget.SENSEX,
+      allGenerated:
+        generatedForTarget.NIFTY50 &&
+        generatedForTarget.BANKNIFTY &&
+        generatedForTarget.SENSEX &&
+        generatedForTarget.CRUDEOIL,
     });
   });
 
@@ -1680,6 +2292,15 @@ async function startServer() {
     sentiment: 'bullish' | 'bearish' | 'neutral';
   }
   let newsCache: { expiresAt: number; payload: unknown } | null = null;
+
+  // Separate, strictly read-only Hourly Overnight Bias Tracker & 09:14 AM GIFT Nifty Gap Study
+  mountOvernightTracker(app, {
+    dataDirectory: path.join(__dirname, 'data'),
+    getNewsSentimentScore: async () => {
+      const payload = newsCache?.payload as { overallScore?: number } | undefined;
+      return typeof payload?.overallScore === 'number' ? payload.overallScore : 0;
+    },
+  });
 
   const NEWS_SOURCES = [
     { id: 'et', name: 'ET Markets', url: 'https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms' },
@@ -2143,7 +2764,13 @@ async function startServer() {
     }
 
     historyCache.set(cacheKey, {
-      expiresAt: Date.now() + (payload.source === 'upstox_live' ? 20 * 1000 : 30 * 1000),
+      expiresAt:
+        Date.now() +
+        (payload.source === 'upstox_live'
+          ? 20 * 1000
+          : payload.source === 'calibrated_archive'
+          ? 4 * 1000
+          : 30 * 1000),
       payload,
     });
     res.json(payload);
@@ -3111,9 +3738,15 @@ async function startServer() {
     }
   });
 
+  // Return clean 404 JSON for unmatched API endpoints instead of SPA index.html
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API route not found.' });
+  });
+
   // Vite dev middleware or static production build
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

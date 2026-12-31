@@ -1,4 +1,4 @@
-import type { SymbolId } from '../types/trading';
+import type { SymbolId } from '../types/trading.ts';
 
 export const SNIPPER_STORAGE_KEY = 'niftydesk.snipper.records.v1';
 export const SNIPPER_RECORD_EVENT = 'niftydesk.snipper.record-updated';

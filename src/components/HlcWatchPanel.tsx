@@ -51,6 +51,7 @@ export function HlcWatchPanel({ symbol, savePlan, saved }: {
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [confirmReplace, setConfirmReplace] = useState(false);
   const flight = useRef<AbortController | null>(null);
   const sending = useRef(false);
   const refresh = useCallback(async () => {
@@ -145,9 +146,22 @@ export function HlcWatchPanel({ symbol, savePlan, saved }: {
           <strong>{record.date} · {levels.potential ? `${levels.potential} tilt +${price(levels.premiumEdge)} premium pts` : 'No premium tilt'}</strong>
           <p className="mt-1" role="status">{watch.signals.length && !signals.length ? 'Signal expired. Waiting for a new confirmation.' : watch.message}</p>
         </div>
-        <button type="button" className={secondary} disabled={busy} onClick={() => {
-          if (!previous || window.confirm(`Replace the saved ${record.date} row for ${symbol} with this same-strike plan?`)) savePlan(record);
-        }}>{previous ? 'Update saved day' : 'Save plan'}</button>
+        {previous && confirmReplace ? (
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] text-[#7A271A]">Replace {record.date} row?</span>
+            <button type="button" className={action} disabled={busy} onClick={() => { setConfirmReplace(false); savePlan(record); }}>
+              Confirm
+            </button>
+            <button type="button" className={secondary} onClick={() => setConfirmReplace(false)}>
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button type="button" className={secondary} disabled={busy} onClick={() => {
+            if (!previous) savePlan(record);
+            else setConfirmReplace(true);
+          }}>{previous ? 'Update saved day' : 'Save plan'}</button>
+        )}
       </div>
       <div className="grid grid-cols-2 gap-4 px-4 py-3 tabular-nums md:grid-cols-4">
         <div><p className="mb-1 text-[#586479]">Prior high / low · {record.inputDate}</p>

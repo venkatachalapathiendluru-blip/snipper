@@ -1,0 +1,129 @@
+{
+  "snapshots": [
+    {
+      "id": "2026-12-30T19",
+      "sessionDate": "2026-12-31",
+      "capturedAt": "2026-12-30T13:43:37.891Z",
+      "istLabel": "30 Dec 19:13 IST",
+      "istHour": 19,
+      "kind": "hourly",
+      "niftyClose": 25078.65,
+      "giftProxyOpen": 25118.78,
+      "expectedGapPts": 40.13,
+      "expectedGapPct": 0.16,
+      "gapBucket": "flat",
+      "biasScore": 12,
+      "biasLabel": "Neutral",
+      "newsSentimentScore": 0,
+      "cues": [
+        {
+          "id": "es_fut",
+          "label": "S&P 500 Fut",
+          "ticker": "ES=F",
+          "category": "us",
+          "price": 7464,
+          "prevClose": 7455,
+          "changePct": 0.12,
+          "weight": 28,
+          "niftyPolarity": 1,
+          "contribution": 1.85,
+          "updatedAt": "2026-12-30T13:43:37.891Z"
+        },
+        {
+          "id": "nasdaq",
+          "label": "Nasdaq",
+          "ticker": "^IXIC",
+          "category": "us",
+          "price": 24936.33,
+          "prevClose": 25090.63,
+          "changePct": -0.61,
+          "weight": 16,
+          "niftyPolarity": 1,
+          "contribution": -5.37,
+          "updatedAt": "2026-12-30T13:43:37.891Z"
+        },
+        {
+          "id": "nikkei",
+          "label": "Nikkei 225",
+          "ticker": "^N225",
+          "category": "asia",
+          "price": 61060.46,
+          "prevClose": 60755.81,
+          "changePct": 0.5,
+          "weight": 14,
+          "niftyPolarity": 1,
+          "contribution": 3.85,
+          "updatedAt": "2026-12-30T13:43:37.891Z"
+        },
+        {
+          "id": "hangseng",
+          "label": "Hang Seng",
+          "ticker": "^HSI",
+          "category": "asia",
+          "price": 22723.81,
+          "prevClose": 22496.09,
+          "changePct": 1.01,
+          "weight": 10,
+          "niftyPolarity": 1,
+          "contribution": 5.56,
+          "updatedAt": "2026-12-30T13:43:37.891Z"
+        },
+        {
+          "id": "crude",
+          "label": "Crude Oil",
+          "ticker": "CL=F",
+          "category": "commodity",
+          "price": 77.1,
+          "prevClose": 78.93,
+          "changePct": -2.32,
+          "weight": 12,
+          "niftyPolarity": -1,
+          "contribution": 12,
+          "updatedAt": "2026-12-30T13:43:37.891Z"
+        },
+        {
+          "id": "gold",
+          "label": "Gold Fut",
+          "ticker": "GC=F",
+          "category": "commodity",
+          "price": 3538.3,
+          "prevClose": 3564.2,
+          "changePct": -0.73,
+          "weight": 4,
+          "niftyPolarity": -1,
+          "contribution": 1.61,
+          "updatedAt": "2026-12-30T13:43:37.891Z"
+        },
+        {
+          "id": "usdinr",
+          "label": "USD / INR",
+          "ticker": "INR=X",
+          "category": "fx",
+          "price": 93.68,
+          "prevClose": 93.5,
+          "changePct": 0.19,
+          "weight": 10,
+          "niftyPolarity": -1,
+          "contribution": -1.04,
+          "updatedAt": "2026-12-30T13:43:37.891Z"
+        },
+        {
+          "id": "indiavix",
+          "label": "India VIX",
+          "ticker": "^INDIAVIX",
+          "category": "vol",
+          "price": 13.39,
+          "prevClose": 13.1,
+          "changePct": 2.19,
+          "weight": 6,
+          "niftyPolarity": -1,
+          "contribution": -6,
+          "updatedAt": "2026-12-30T13:43:37.891Z"
+        }
+      ],
+      "note": "Overnight cue proxy · Neutral (12) · Implied open 25119 (+40 pts)."
+    }
+  ],
+  "lastPreOpenDate": null,
+  "lastHourlyKey": "2026-12-30T19"
+}

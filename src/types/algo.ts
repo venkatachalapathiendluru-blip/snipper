@@ -1,4 +1,4 @@
-import type { StrategyParameters, SymbolId, TimeframeId } from './trading';
+import type { StrategyParameters, SymbolId, TimeframeId } from './trading.ts';
 
 export type AlgoMode = 'paper' | 'live';
 
@@ -241,6 +241,8 @@ export interface AlgoStatusResponse {
   lastScanAt: number | null;
   lastScanNote: string;
   marketOpen: boolean;
+  symbolMarketOpen?: Record<string, boolean>;
+  symbolMarketHours?: Record<string, string>;
   istLabel: string;
   hasUpstoxToken: boolean;
   hasStaticIp: boolean | null;

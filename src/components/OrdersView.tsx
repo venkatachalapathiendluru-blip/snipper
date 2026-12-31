@@ -131,6 +131,32 @@ export function OrdersView({ quotes, onOpenSymbol, onNavigateTab }: OrdersViewPr
     }
   };
 
+  const handleTestCrudeTrade = async () => {
+    setBusyId('__crude__');
+    setNotice(null);
+    try {
+      const resp = await fetch('/api/algo/simulate-trade', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol: 'CRUDEOIL' }),
+      });
+      const data = (await resp.json()) as AlgoStatusResponse & { error?: string };
+      if (!resp.ok) {
+        setNotice({ ok: false, text: data.error ?? 'Could not open Crude Oil paper test trade.' });
+        return;
+      }
+      setAlgoStatus(data);
+      setNotice({ ok: true, text: 'Crude Oil WTI paper test position opened on live market hours (09:00–23:30 IST).' });
+    } catch {
+      setNotice({ ok: false, text: 'Failed to place Crude Oil paper test order.' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const isCommSym = (sym: string) => sym === 'CRUDEOIL' || sym === 'GOLD' || sym === 'USDINR';
+  const fmtUnit = (sym: string, val: number) => (isCommSym(sym) ? `$${val.toFixed(2)}` : `₹${val.toFixed(2)}`);
+
   const positions = algoStatus?.positions ?? [];
   const filteredPositions = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -154,9 +180,22 @@ export function OrdersView({ quotes, onOpenSymbol, onNavigateTab }: OrdersViewPr
     const closed = positions.filter((p) => p.status === 'closed');
     const wins = closed.filter((p) => p.netPnlRs > 0).length;
     const losses = closed.filter((p) => p.netPnlRs < 0).length;
-    const realized = closed.reduce((s, p) => s + p.netPnlRs, 0);
-    const openMtm = open.reduce((s, p) => s + p.netPnlRs, 0);
-    return { total: positions.length, openCount: open.length, wins, losses, realized, openMtm };
+    const realizedInr = closed.filter((p) => !isCommSym(p.symbol)).reduce((s, p) => s + p.netPnlRs, 0);
+    const realizedUsd = closed.filter((p) => isCommSym(p.symbol)).reduce((s, p) => s + p.netPnlRs, 0);
+    const openMtmInr = open.filter((p) => !isCommSym(p.symbol)).reduce((s, p) => s + p.netPnlRs, 0);
+    const openMtmUsd = open.filter((p) => isCommSym(p.symbol)).reduce((s, p) => s + p.netPnlRs, 0);
+    const openUsdCount = open.filter((p) => isCommSym(p.symbol)).length;
+    return {
+      total: positions.length,
+      openCount: open.length,
+      wins,
+      losses,
+      realizedInr,
+      realizedUsd,
+      openMtmInr,
+      openMtmUsd,
+      openUsdCount,
+    };
   }, [positions]);
 
   const quoteBySymbol = useMemo(() => {
@@ -179,6 +218,16 @@ export function OrdersView({ quotes, onOpenSymbol, onNavigateTab }: OrdersViewPr
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busyId === '__crude__'}
+            onClick={() => void handleTestCrudeTrade()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#F59E0B]/60 bg-[#FFFBEB] px-3 py-2 text-xs font-semibold text-[#B45309] hover:bg-[#FEF3C7] disabled:opacity-50 cursor-pointer"
+            title="Test a live-hours CRUDEOIL paper position (09:00–23:30 IST)"
+          >
+            <Flame className="w-3.5 h-3.5" />
+            {busyId === '__crude__' ? 'Opening Crude…' : 'Test Crude Oil'}
+          </button>
           <button
             type="button"
             disabled={busyId === '__test__'}
@@ -231,15 +280,26 @@ export function OrdersView({ quotes, onOpenSymbol, onNavigateTab }: OrdersViewPr
           { label: 'Wins / Losses', value: `${stats.wins}W / ${stats.losses}L`, sub: 'Closed algo trades' },
           {
             label: 'Realized P&L',
-            value: `${stats.realized >= 0 ? '+' : ''}${formatInr(stats.realized)}`,
-            tone: stats.realized >= 0 ? 'text-[#008B68]' : 'text-[#C94126]',
-            sub: 'After brokerage',
+            value: `${stats.realizedInr >= 0 ? '+' : ''}${formatInr(stats.realizedInr)}`,
+            tone: stats.realizedInr >= 0 ? 'text-[#008B68]' : 'text-[#C94126]',
+            sub: stats.realizedUsd !== 0 ? `USD ${stats.realizedUsd >= 0 ? '+' : ''}$${stats.realizedUsd.toFixed(2)}` : 'After brokerage',
           },
           {
-            label: 'Open MTM',
-            value: `${stats.openMtm >= 0 ? '+' : ''}${formatInr(stats.openMtm)}`,
-            tone: stats.openMtm >= 0 ? 'text-[#008B68]' : 'text-[#C94126]',
-            sub: algoStatus?.config.mode === 'live' ? 'Live mode' : 'Paper mode',
+            label: stats.openUsdCount > 0 && stats.openMtmInr === 0 ? 'Open MTM (USD)' : 'Open MTM',
+            value:
+              stats.openUsdCount > 0 && stats.openMtmInr === 0
+                ? `${stats.openMtmUsd >= 0 ? '+' : ''}$${stats.openMtmUsd.toFixed(2)}`
+                : `${stats.openMtmInr >= 0 ? '+' : ''}${formatInr(stats.openMtmInr)}`,
+            tone:
+              (stats.openUsdCount > 0 && stats.openMtmInr === 0 ? stats.openMtmUsd : stats.openMtmInr) >= 0
+                ? 'text-[#008B68]'
+                : 'text-[#C94126]',
+            sub:
+              stats.openUsdCount > 0 && stats.openMtmInr !== 0
+                ? `Crude ${stats.openMtmUsd >= 0 ? '+' : ''}$${stats.openMtmUsd.toFixed(2)}`
+                : algoStatus?.config.mode === 'live'
+                ? 'Live mode'
+                : 'Paper mode',
           },
         ].map((kpi) => (
           <div key={kpi.label} className="rounded-xl border border-[#ECEDF0] bg-white px-4 py-3.5">
@@ -376,33 +436,30 @@ export function OrdersView({ quotes, onOpenSymbol, onNavigateTab }: OrdersViewPr
                       </td>
                       <td className="px-3 py-3 font-sans">
                         <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                            pos.mode === 'live' ? 'bg-[#FEF2F0] text-[#C94126]' : 'bg-[#EBFCF7] text-[#008B68]'
+                          className={`text-[11px] font-semibold ${
+                            pos.mode === 'live' ? 'text-[#C94126]' : 'text-[#008B68]'
                           }`}
                         >
-                          {pos.mode}
+                          {pos.mode === 'live' ? 'Live' : 'Paper'}
                         </span>
                       </td>
                       <td className="px-3 py-3 font-sans text-[#344054] whitespace-nowrap">{pos.strategyName}</td>
                       <td className="px-3 py-3 text-right">{pos.quantity}</td>
-                      <td className="px-3 py-3 text-right">₹{pos.entryOptionPrice.toFixed(2)}</td>
-                      <td className="px-3 py-3 text-right">₹{ltpOrExit.toFixed(2)}</td>
+                      <td className="px-3 py-3 text-right">{fmtUnit(pos.symbol, pos.entryOptionPrice)}</td>
+                      <td className="px-3 py-3 text-right">{fmtUnit(pos.symbol, ltpOrExit)}</td>
                       <td className="px-3 py-3 text-right whitespace-nowrap text-[#475467]">
                         <span className="text-[#C94126]">{formatPrice(pos.stopSpot)}</span>
                         <span className="mx-1 text-[#CBD5E1]">/</span>
                         <span className="text-[#008B68]">{formatPrice(pos.targetSpot)}</span>
                       </td>
                       <td className={`px-3 py-3 text-right font-bold whitespace-nowrap ${profit ? 'text-[#008B68]' : 'text-[#C94126]'}`}>
-                        {profit ? '+' : ''}{formatInr(pos.netPnlRs)}
+                        {profit ? '+' : ''}{isCommSym(pos.symbol) ? `$${pos.netPnlRs.toFixed(2)}` : formatInr(pos.netPnlRs)}
                       </td>
                       <td className="px-3 py-3 font-sans whitespace-nowrap">
                         {pos.status === 'open' ? (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#008B68]">
-                            <span className="h-1.5 w-1.5 rounded-full bg-[#00B386] animate-pulse" />
-                            Open
-                          </span>
+                          <span className="text-[11px] font-semibold text-[#008B68]">Open</span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#667085]">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#667085] capitalize">
                             <CheckCircle2 className="w-3 h-3" />
                             {pos.exitReason?.replaceAll('_', ' ') ?? 'Closed'}
                           </span>
@@ -410,14 +467,23 @@ export function OrdersView({ quotes, onOpenSymbol, onNavigateTab }: OrdersViewPr
                       </td>
                       <td className="px-4 py-3 text-right font-sans">
                         {pos.status === 'open' && pos.mode === 'paper' ? (
-                          <button
-                            type="button"
-                            disabled={busyId === pos.id}
-                            onClick={() => void handleClosePaper(pos)}
-                            className="px-2.5 py-1 rounded border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] text-[11px] font-semibold hover:bg-[#FEE2E2] disabled:opacity-50 cursor-pointer"
-                          >
-                            {busyId === pos.id ? 'Closing…' : 'Close'}
-                          </button>
+                          algoStatus?.symbolMarketOpen?.[pos.symbol] === false ? (
+                            <span
+                              title={`Locked outside ${algoStatus.symbolMarketHours?.[pos.symbol] ?? 'market hours'}`}
+                              className="inline-flex items-center px-2 py-1 rounded border border-[#E4E7EC] bg-[#F8F9FB] text-[#98A2B3] text-[10px] font-semibold cursor-not-allowed whitespace-nowrap"
+                            >
+                              Market Closed
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busyId === pos.id}
+                              onClick={() => void handleClosePaper(pos)}
+                              className="px-2.5 py-1 rounded border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] text-[11px] font-semibold hover:bg-[#FEE2E2] disabled:opacity-50 cursor-pointer"
+                            >
+                              {busyId === pos.id ? 'Closing…' : 'Close'}
+                            </button>
+                          )
                         ) : (
                           <span className="text-[#98A2B3]">—</span>
                         )}
@@ -431,12 +497,42 @@ export function OrdersView({ quotes, onOpenSymbol, onNavigateTab }: OrdersViewPr
         </div>
       </section>
 
-      {/* Upstox Live Broker Orders */}
+      {/* Upstox Live Broker Positions & Orders */}
       <section className="rounded-xl border border-[#ECEDF0] bg-white overflow-hidden">
-        <div className="px-4 py-3 border-b border-[#ECEDF0] bg-[#F8F9FB] flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-[#1E2233]">Upstox Broker Order Book ({brokerOrders.length})</h2>
+        <div className="px-4 py-3 border-b border-[#ECEDF0] bg-[#F8F9FB] flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-[#1E2233]">
+            Upstox Broker Book ({brokerOrders.length} orders · {brokerPositions.length} positions)
+          </h2>
           <span className="text-[11px] text-[#7C7E8C]">Read-only sync from connected Upstox account</span>
         </div>
+        {brokerPositions.length > 0 && (
+          <div className="overflow-x-auto border-b border-[#ECEDF0]">
+            <table className="w-full min-w-[640px] text-xs">
+              <thead className="border-b border-[#ECEDF0] bg-[#FAFBFC] text-[#7C7E8C]">
+                <tr>
+                  <th className="px-4 py-2 text-left font-medium">Position</th>
+                  <th className="px-3 py-2 text-right font-medium">Qty</th>
+                  <th className="px-3 py-2 text-right font-medium">Avg Price</th>
+                  <th className="px-3 py-2 text-right font-medium">LTP</th>
+                  <th className="px-4 py-2 text-right font-medium">P&amp;L</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F0F1F4] font-mono tabular-nums">
+                {brokerPositions.map((bp, i) => (
+                  <tr key={`${bp.tradingSymbol}-${i}`} className="hover:bg-[#F8F9FB]">
+                    <td className="px-4 py-2.5 font-sans font-semibold text-[#1E2233]">{bp.tradingSymbol}</td>
+                    <td className="px-3 py-2.5 text-right">{bp.quantity}</td>
+                    <td className="px-3 py-2.5 text-right">₹{bp.averagePrice.toFixed(2)}</td>
+                    <td className="px-3 py-2.5 text-right">₹{bp.lastPrice.toFixed(2)}</td>
+                    <td className={`px-4 py-2.5 text-right font-bold ${bp.pnl >= 0 ? 'text-[#008B68]' : 'text-[#C94126]'}`}>
+                      {bp.pnl >= 0 ? '+' : ''}{formatInr(bp.pnl)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
         {brokerOrders.length === 0 ? (
           <div className="px-4 py-6 text-center text-xs text-[#7C7E8C]">
             No live Upstox orders placed today. Paper auto-trades appear in the ledger above.

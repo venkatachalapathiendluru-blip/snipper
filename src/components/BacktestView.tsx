@@ -2,17 +2,25 @@ import { useMemo, useState } from 'react';
 import { Download, Crosshair, Play } from 'lucide-react';
 import type {
   BacktestResult,
+  Candle,
   StrategyId,
   StrategyParameters,
+  StrategySignal,
+  SymbolId,
+  TimeframeId,
   TradeRecord,
 } from '../types/trading';
 import { formatInr, formatIstDateTime, formatPrice } from '../engine/indicators';
 import { EquityChart } from './EquityChart';
+import { OptionOptimizerPanel } from './OptionOptimizerPanel';
 import { downloadTradesCsv } from '../utils/csv';
 
 interface BacktestViewProps {
   symbol: string;
   lotSize: number;
+  candles?: Candle[];
+  signals?: StrategySignal[];
+  timeframe?: TimeframeId;
   backtest: BacktestResult;
   params: StrategyParameters;
   enabledStrategies?: StrategyId[];
@@ -21,11 +29,20 @@ interface BacktestViewProps {
   onInspectTrade: (trade: TradeRecord) => void;
   onDeployToAlgo?: () => void;
   onDeployWinning?: (winningIds: StrategyId[]) => void;
+  onApplyBestOptionPreset?: (preset: {
+    symbol: SymbolId;
+    timeframe: '5m' | '15m';
+    strategyId: StrategyId;
+    skipMidday: boolean;
+  }) => void;
 }
 
 export function BacktestView({
   symbol,
   lotSize,
+  candles,
+  signals,
+  timeframe = '5m',
   backtest,
   params,
   enabledStrategies,
@@ -34,6 +51,7 @@ export function BacktestView({
   onInspectTrade,
   onDeployToAlgo,
   onDeployWinning,
+  onApplyBestOptionPreset,
 }: BacktestViewProps) {
   const [strategyFilter, setStrategyFilter] = useState<'all' | StrategyId>('all');
   const [outcomeFilter, setOutcomeFilter] = useState<'all' | 'win' | 'loss' | 'breakeven'>('all');
@@ -189,6 +207,19 @@ export function BacktestView({
           </div>
         );
       })()}
+
+      {/* Option Buyer Backtest & Multi-Index Optimizer Lab */}
+      {candles && signals && (
+        <OptionOptimizerPanel
+          candles={candles}
+          signals={signals}
+          timeframe={timeframe}
+          lotSize={lotSize}
+          params={params}
+          enabledStrategies={enabledStrategies ?? ['vwap_orb', 'sniper']}
+          onApplyBestPreset={onApplyBestOptionPreset}
+        />
+      )}
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-px bg-[#ECEDF0] border border-[#ECEDF0] rounded-xl overflow-hidden">

@@ -9,7 +9,7 @@ import type {
   TimeframeId,
   VolumeProfileBin,
   VolumeProfileData,
-} from '../types/trading';
+} from '../types/trading.ts';
 import {
   computeATR,
   computeEMA,
@@ -18,7 +18,7 @@ import {
   computeSMA,
   getIstDateKey,
   getIstMinutesFromOpen,
-} from './indicators';
+} from './indicators.ts';
 
 export interface StrategyAnalysisOutput {
   dailyLevels: DailyLevel[];

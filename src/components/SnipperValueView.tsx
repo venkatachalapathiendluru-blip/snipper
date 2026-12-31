@@ -25,7 +25,7 @@ import {
   type SnipperRecord,
 } from '../engine/snipper';
 import { PremiumPairPanel, type UpstoxVerifyState } from './PremiumPairPanel';
-import { SnipperLevelsLadder, type SnipperLevelStatsPayload } from './SnipperLevelsLadder';
+import { SnipperLevelsLadder, type EnhancedSnipperPayload, type SnipperLevelStatsPayload } from './SnipperLevelsLadder';
 import { SYMBOL_CATALOG, type SymbolId } from '../types/trading';
 import { formatInr } from '../engine/indicators';
 
@@ -44,7 +44,7 @@ interface UpstoxVerifyResponse {
   message: string;
 }
 
-const INDEXES: SymbolId[] = ['NIFTY50', 'BANKNIFTY', 'SENSEX'];
+const INDEXES: SymbolId[] = ['NIFTY50', 'BANKNIFTY', 'SENSEX', 'CRUDEOIL'];
 const fmt = (n: number, digits = 2) =>
   n.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const whole = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 0 });
@@ -74,6 +74,7 @@ export function SnipperValueView() {
   const [oauthNotice, setOauthNotice] = useState<string | null>(null);
   const [copiedUri, setCopiedUri] = useState(false);
   const [levelStats, setLevelStats] = useState<SnipperLevelStatsPayload | null>(null);
+  const [enhancedBacktest, setEnhancedBacktest] = useState<EnhancedSnipperPayload | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<SnipperRecord | null>(null);
   const [restoring, setRestoring] = useState(false);
@@ -155,14 +156,19 @@ export function SnipperValueView() {
   useEffect(() => {
     let active = true;
     setStatsLoading(true);
-    void fetch(
-      `/api/snipper/level-stats?symbol=${encodeURIComponent(activeSymbol)}&formula=${encodeURIComponent(formula)}`,
-      { cache: 'no-store' }
-    )
-      .then(async (r) => {
-        if (!r.ok) return;
-        const data = (await r.json()) as SnipperLevelStatsPayload;
-        if (active) setLevelStats(data);
+    void Promise.all([
+      fetch(
+        `/api/snipper/level-stats?symbol=${encodeURIComponent(activeSymbol)}&formula=${encodeURIComponent(formula)}`,
+        { cache: 'no-store' }
+      ).then(async (r) => (r.ok ? ((await r.json()) as SnipperLevelStatsPayload) : null)),
+      fetch(`/api/snipper/enhanced-backtest?symbol=${encodeURIComponent(activeSymbol)}`, {
+        cache: 'no-store',
+      }).then(async (r) => (r.ok ? ((await r.json()) as EnhancedSnipperPayload) : null)),
+    ])
+      .then(([lvl, enh]) => {
+        if (!active) return;
+        if (lvl) setLevelStats(lvl);
+        if (enh) setEnhancedBacktest(enh);
       })
       .catch(() => {
         // Keep previous stats silently on transient error
@@ -383,7 +389,7 @@ export function SnipperValueView() {
           {autoMeta && (
             <p className="mt-1 text-[11px] font-medium text-[#008B68]">
               Auto {autoMeta.scheduleIst} · Next session {dateLabel(autoMeta.targetDate)} ·{' '}
-              {autoMeta.allGenerated ? 'All 3 indices ready' : 'Pending / waiting for EOD closes'}
+              {autoMeta.allGenerated ? 'All 4 instruments ready' : 'Pending / waiting for EOD closes'}
             </p>
           )}
         </div>
@@ -686,6 +692,7 @@ export function SnipperValueView() {
           formula={formula}
           onFormulaChange={handleFormulaChange}
           statsPayload={levelStats?.symbol === activeSymbol ? levelStats : null}
+          enhancedBacktest={enhancedBacktest?.symbol === activeSymbol ? enhancedBacktest : null}
           statsLoading={statsLoading}
         />
       )}

@@ -2,11 +2,11 @@ import type { Express, Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { closedHlcBars, detectHlcSignals, type HlcSignal } from './src/engine/hlcReplay';
-import { getIstDateKey, getIstMinutesFromOpen } from './src/engine/indicators';
-import { isSnipperTradingDate, nextSnipperTradingDate } from './src/engine/snipper';
-import type { HlcPlan, HlcTicket, HlcWatch } from './src/types/hlc';
-import type { SymbolId } from './src/types/trading';
+import { closedHlcBars, detectHlcSignals, type HlcSignal } from './src/engine/hlcReplay.ts';
+import { getIstDateKey, getIstMinutesFromOpen } from './src/engine/indicators.ts';
+import { isSnipperTradingDate, nextSnipperTradingDate } from './src/engine/snipper.ts';
+import type { HlcPlan, HlcTicket, HlcWatch } from './src/types/hlc.ts';
+import type { SymbolId } from './src/types/trading.ts';
 
 type Contract = {
   expiry: string; instrument_key: string; instrument_type: string; underlying_key: string;

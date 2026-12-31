@@ -8,6 +8,7 @@ interface RsiSubPaneProps {
   visibleTo: number;
   period?: number;
   height?: number;
+  rightAxisWidth?: number;
   onClose?: () => void;
 }
 
@@ -17,6 +18,7 @@ export function RsiSubPane({
   visibleTo,
   period = 14,
   height = 112,
+  rightAxisWidth = 62,
   onClose,
 }: RsiSubPaneProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -49,7 +51,7 @@ export function RsiSubPane({
       const h = host.clientHeight;
       if (w <= 0 || h <= 0) return;
 
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
         canvas.width = Math.floor(w * dpr);
         canvas.height = Math.floor(h * dpr);
@@ -59,7 +61,7 @@ export function RsiSubPane({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      const rightAxisW = 54;
+      const rightAxisW = Math.max(48, Math.min(96, Math.round(rightAxisWidth)));
       const plotW = Math.max(1, w - rightAxisW);
       const topPad = 10;
       const botPad = 8;
@@ -162,7 +164,7 @@ export function RsiSubPane({
     const ro = new ResizeObserver(draw);
     if (hostRef.current) ro.observe(hostRef.current);
     return () => ro.disconnect();
-  }, [candles.length, rsi, signal, latestRsi, visibleFrom, visibleTo]);
+  }, [candles.length, rsi, signal, latestRsi, visibleFrom, visibleTo, rightAxisWidth]);
 
   return (
     <div

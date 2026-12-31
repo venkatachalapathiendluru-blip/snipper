@@ -1,5 +1,5 @@
-import { getIstMinutesFromOpen } from './indicators';
-import type { SymbolId } from '../types/trading';
+import { getIstMinutesFromOpen } from './indicators.ts';
+import type { SymbolId } from '../types/trading.ts';
 
 export type Leg = 'CE' | 'PE';
 export type Bar = { high: number; low: number; close: number; open: number };

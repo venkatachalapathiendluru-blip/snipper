@@ -30,12 +30,13 @@ import { AlgoDeskView } from './components/AlgoDeskView';
 import { GuideView } from './components/GuideView';
 import { NewsView } from './components/NewsView';
 import { OrdersView } from './components/OrdersView';
+import { PreMarketView } from './components/PreMarketView';
 import { readSnipperRecords, SNIPPER_RECORD_EVENT, type SnipperRecord } from './engine/snipper';
 import type { AlgoMode } from './types/algo';
 import brandLogoImg from './assets/images/brand_logo_prism_1798456861753.jpg';
 
-type ActiveTab = 'landing' | 'terminal' | 'algo' | 'orders' | 'backtest' | 'strategies' | 'snipper' | 'news' | 'guide';
-const ACTIVE_TABS: ActiveTab[] = ['landing', 'terminal', 'algo', 'orders', 'backtest', 'strategies', 'snipper', 'news', 'guide'];
+type ActiveTab = 'landing' | 'terminal' | 'algo' | 'orders' | 'backtest' | 'strategies' | 'snipper' | 'premarket' | 'news' | 'guide';
+const ACTIVE_TABS: ActiveTab[] = ['landing', 'terminal', 'algo', 'orders', 'backtest', 'strategies', 'snipper', 'premarket', 'news', 'guide'];
 const SYMBOL_IDS: SymbolId[] = ALL_SYMBOL_IDS;
 const TIMEFRAME_IDS: TimeframeId[] = ['5m', '15m', '1h', '1d'];
 const RANGE_IDS: RangeId[] = ['5d', '1mo', '3mo', '6mo', '1y'];
@@ -403,7 +404,7 @@ export default function App() {
       // Navigate to Algo Desk even if config sync fails so the user sees live state.
     }
     navigateToTab('algo');
-  }, [enabledStrategies, navigateToTab, params, symbol, timeframe]);
+  }, [algoState.mode, enabledStrategies, navigateToTab, params, symbol, timeframe]);
 
   const navItems: Array<{ id: ActiveTab; label: string }> = [
     { id: 'terminal', label: 'Terminal' },
@@ -411,6 +412,7 @@ export default function App() {
     { id: 'orders', label: 'Orders' },
     { id: 'backtest', label: 'Backtest' },
     { id: 'snipper', label: 'SNIPPER' },
+    { id: 'premarket', label: 'Pre-Market' },
     { id: 'news', label: 'News' },
     { id: 'guide', label: 'Guide' },
   ];
@@ -421,11 +423,11 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[#F8F9FB] text-[#1E2233]">
       {/* Clean White Groww-style Top Bar */}
       {!hideChrome && (
-      <header className="sticky top-0 z-40 h-[60px] px-4 lg:px-6 bg-white/95 backdrop-blur-sm border-b border-[#ECEDF0] flex items-center justify-between gap-6">
+      <header className="sticky top-0 z-40 h-[60px] px-4 lg:px-6 bg-white/95 backdrop-blur-sm border-b border-[#ECEDF0] flex items-center justify-between gap-4 lg:gap-6">
         <button
           type="button"
           onClick={() => navigateToTab('landing')}
-          className="flex items-center gap-2 text-lg font-bold tracking-tight text-[#1E2233] whitespace-nowrap shrink-0 cursor-pointer group"
+          className="flex items-center gap-2 text-lg font-bold tracking-tight text-[#1E2233] whitespace-nowrap shrink-0 cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00B386]/50 rounded-md"
           style={{ fontFamily: 'var(--font-display)' }}
         >
           <img
@@ -436,7 +438,7 @@ export default function App() {
           <span>NiftyDesk</span>
         </button>
 
-        <nav className="flex items-center gap-7 overflow-x-auto no-scrollbar">
+        <nav className="flex items-center gap-4 lg:gap-5 xl:gap-7 overflow-x-auto no-scrollbar min-w-0">
           {navItems.map((item) => {
             const isActive =
               activeTab === item.id || (item.id === 'backtest' && activeTab === 'strategies');
@@ -445,8 +447,8 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => navigateToTab(item.id)}
-                className={`relative py-[19px] text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  isActive ? 'text-[#00B386]' : 'text-[#44475B] hover:text-[#1E2233]'
+                className={`relative py-[19px] text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:text-[#008B68] ${
+                  isActive ? 'text-[#008B68] font-semibold' : 'text-[#44475B] hover:text-[#1E2233]'
                 }`}
               >
                 <span className="inline-flex items-center gap-1.5">
@@ -505,7 +507,7 @@ export default function App() {
                   : 'text-[#667085] hover:text-[#C94126]'
               }`}
             >
-              {algoState.mode === 'live' && <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />}
+              {algoState.mode === 'live' && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
               LIVE
             </button>
           </div>
@@ -683,6 +685,8 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'premarket' && <PreMarketView />}
+
           {activeTab === 'news' && (
             <NewsView onConfirmTerminal={() => navigateToTab('terminal')} />
           )}
@@ -695,6 +699,9 @@ export default function App() {
             <BacktestView
               symbol={history?.displayName ?? symbolMeta.displayName}
               lotSize={history?.lotSize ?? symbolMeta.lotSize}
+              candles={candles}
+              signals={analysis.signals}
+              timeframe={timeframe}
               backtest={backtest}
               params={params}
               enabledStrategies={enabledStrategies}
@@ -705,6 +712,30 @@ export default function App() {
               onDeployWinning={(ids) => {
                 setEnabledStrategies(ids);
                 void handleDeployToAlgo(ids);
+              }}
+              onApplyBestOptionPreset={async (preset) => {
+                setSymbol(preset.symbol);
+                setTimeframe(preset.timeframe);
+                setEnabledStrategies([preset.strategyId]);
+                try {
+                  await fetch('/api/algo/config', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      mode: 'paper',
+                      symbols: [preset.symbol],
+                      timeframe: preset.timeframe,
+                      strategies: [preset.strategyId],
+                      breakevenAtOneR: true,
+                      // If midday chop loses money, restrict entry cutoff slightly earlier / keep clean hours
+                      entryStartMinutes: 10,
+                      entryCutoffMinutes: preset.skipMidday ? 165 : 330,
+                    }),
+                  });
+                } catch {
+                  // still navigate to Algo Desk to inspect state
+                }
+                navigateToTab('algo');
               }}
             />
           )}

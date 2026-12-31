@@ -4,14 +4,14 @@
     "armed": true,
     "symbols": [
       "NIFTY50",
-      "BANKNIFTY"
+      "BANKNIFTY",
+      "SENSEX"
     ],
     "strategies": [
       "vwap_orb",
-      "hlc_fundflow",
       "sniper"
     ],
-    "timeframe": "5m",
+    "timeframe": "15m",
     "lots": 1,
     "maxTradesPerDay": 4,
     "maxDailyLossRs": 3000,
@@ -28,7 +28,7 @@
     "maxPremiumPerTradeRs": 25000,
     "breakevenAtOneR": true,
     "entryStartMinutes": 5,
-    "entryCutoffMinutes": 345,
+    "entryCutoffMinutes": 165,
     "autoSquareOffMinutes": 360,
     "brokeragePerTrade": 60,
     "slippagePoints": 1,
@@ -46,6 +46,42 @@
   },
   "positions": [
     {
+      "id": "sim-73d392cc",
+      "sessionDate": "2026-12-30",
+      "mode": "paper",
+      "symbol": "CRUDEOIL",
+      "strategyId": "sniper",
+      "strategyName": "Crude Oil Classic Pivot (Paper Test)",
+      "direction": "long",
+      "optionType": "CE",
+      "strike": 77,
+      "tradingSymbol": "CRUDEOIL LONG FUT (PAPER)",
+      "lotSize": 100,
+      "lots": 1,
+      "quantity": 100,
+      "entryTime": 1798638214,
+      "entrySpot": 77.1,
+      "currentSpot": 76.85,
+      "entryOptionPrice": 77.12,
+      "currentOptionPrice": 76.87,
+      "stopSpot": 76.85,
+      "initialStopSpot": 76.85,
+      "targetSpot": 77.55,
+      "breakevenArmed": false,
+      "status": "closed",
+      "grossPnlRs": -25,
+      "brokerageRs": 2,
+      "netPnlRs": -27,
+      "points": -0.25,
+      "rMultiple": -1,
+      "signalReason": "Live CL=F above recent 16-bar midpoint (76.93)",
+      "priceSource": "spot_delta_sim",
+      "exitTime": 1798641997,
+      "exitSpot": 76.85,
+      "exitOptionPrice": 76.87,
+      "exitReason": "stop_loss"
+    },
+    {
       "id": "sim-d3d62183",
       "sessionDate": "2026-12-28",
       "mode": "paper",
@@ -62,24 +98,76 @@
       "quantity": 65,
       "entryTime": 1798471140,
       "entrySpot": 25314,
-      "currentSpot": 25314,
+      "currentSpot": 25283.56,
       "entryOptionPrice": 99.47,
-      "currentOptionPrice": 99.47,
+      "currentOptionPrice": 83.64,
       "stopSpot": 25283.56,
       "initialStopSpot": 25283.56,
       "targetSpot": 25374.87,
       "breakevenArmed": false,
-      "status": "open",
-      "grossPnlRs": 0,
+      "status": "closed",
+      "grossPnlRs": -1028.95,
       "brokerageRs": 60,
-      "netPnlRs": -60,
-      "points": 0,
-      "rMultiple": 0,
+      "netPnlRs": -1088.95,
+      "points": -30.44,
+      "rMultiple": -1,
       "signalReason": "Opening Range High (25300) breakout above VWAP (25272)",
-      "priceSource": "upstox_live"
+      "priceSource": "upstox_live",
+      "exitTime": 1798637668,
+      "exitSpot": 25283.56,
+      "exitOptionPrice": 83.64,
+      "exitReason": "stop_loss"
     }
   ],
   "logs": [
+    {
+      "id": "f77af768-6ba6-4c0f-8baf-c13078960c06",
+      "time": 1798641997,
+      "level": "info",
+      "message": "Manual scan completed: All selected markets closed · Scanned latest real candles (6 recent signals ready to review)."
+    },
+    {
+      "id": "f2d955f2-2bf8-40d0-b638-34ba08b5bb9e",
+      "time": 1798641997,
+      "level": "trade",
+      "symbol": "CRUDEOIL",
+      "strategyId": "sniper",
+      "message": "PAPER EXIT · CRUDEOIL CE (Crude Oil Classic Pivot (Paper Test)) closed via stop loss at spot 76.85 · Net $-27.00"
+    },
+    {
+      "id": "8abb9cfd-5e35-4f50-9102-b0474636115d",
+      "time": 1798640813,
+      "level": "info",
+      "message": "Updated config: PAPER mode · NIFTY50, BANKNIFTY, SENSEX · VWAP ORB, Sniper · 15m"
+    },
+    {
+      "id": "ee86519d-2132-4468-93be-1424efae2fe8",
+      "time": 1798640794,
+      "level": "info",
+      "message": "Updated config: PAPER mode · SENSEX · Sniper · 15m"
+    },
+    {
+      "id": "b0f18085-b5ba-4c20-b94b-da5570b31e38",
+      "time": 1798638316,
+      "level": "info",
+      "message": "Manual scan completed: All selected markets closed · Scanned latest real candles (8 recent signals ready to review)."
+    },
+    {
+      "id": "ed93035e-27f7-4082-a852-39007cedc39b",
+      "time": 1798638214,
+      "level": "trade",
+      "symbol": "CRUDEOIL",
+      "strategyId": "sniper",
+      "message": "PAPER TEST ENTRY · CRUDEOIL LONG FUT (PAPER) ×100 at $77.12 (Crude Oil Classic Pivot (Paper Test)) · Spot SL 76.85 / Tgt 77.55"
+    },
+    {
+      "id": "c75aaf42-33b7-41b1-a4fa-2fb36b765b66",
+      "time": 1798637668,
+      "level": "trade",
+      "symbol": "NIFTY50",
+      "strategyId": "vwap_orb",
+      "message": "PAPER EXIT · NIFTY50 CE (VWAP ORB) closed via stop loss at spot 25283.56 · Net ₹-1088.95"
+    },
     {
       "id": "5d768dec-2331-42d7-90ea-fecf260be8a5",
       "time": 1798471140,
@@ -128,6 +216,6 @@
   "processedSignalIds": [],
   "riskHaltedDate": null,
   "profitLockedDate": null,
-  "lastScanAt": 1798471139,
-  "lastScanNote": "Market closed · Scanned latest real candles across 2 indices (10 recent signals ready to review)."
+  "lastScanAt": 1798644158,
+  "lastScanNote": "All selected markets closed · Scanned latest real candles (6 recent signals ready to review)."
 }
